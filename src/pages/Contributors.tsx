@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  memo,
+  startTransition,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { useApp } from "../lib/state/app";
 import {
   METRICS,
@@ -164,6 +174,24 @@ const SERIES_LIMITS: Array<{ value: string; label: string }> = [
   { value: "8", label: "8" },
   { value: "all", label: "All" },
 ];
+
+const DAY_MS = DAY_SECONDS * 1000;
+
+/** Shared, so a contributor with no cached repositories gets the same list each render. */
+const NO_REPO_IDS: number[] = [];
+
+/**
+ * The controls an expanded card shows, handed down out of band.
+ *
+ * They are rebuilt on every render of the page, so as a prop they would make
+ * every card look changed every time. Only an open card reads them, and through
+ * context only that card re-renders when they do change.
+ */
+const CardControlsContext = createContext<ReactNode>(null);
+
+function CardControls() {
+  return <>{useContext(CardControlsContext)}</>;
+}
 
 /** Remember a view choice: how you read the data, not a transient action. */
 function persist<T>(key: string, value: T, set: (v: T) => void) {
@@ -346,12 +374,22 @@ export function Contributors() {
   const [showNumbers, setShowNumbers] = useState(false);
 
   const queryRange = scope.dataRange;
+  /**
+   * The period as an x-axis window, widened to whole UTC days.
+   *
+   * Every bucket starts on a UTC midnight, so the instant within a day never
+   * decides which buckets fall inside the window. Keyed by the day, the window —
+   * and every row and chart derived from it below — holds still while the clock
+   * moves, instead of being rebuilt each time the range edges forward.
+   */
+  const windowFromDay = Math.floor(scope.range.fromMs / DAY_MS);
+  const windowToDay = Math.floor(scope.range.toMs / DAY_MS);
   const xAxisWindow = useMemo(
     () =>
       scope.xAxisOnly && period !== "all"
-        ? { fromMs: scope.range.fromMs, toMs: scope.range.toMs }
+        ? { fromMs: windowFromDay * DAY_MS, toMs: (windowToDay + 1) * DAY_MS - 1 }
         : null,
-    [scope.xAxisOnly, period, scope.range.fromMs, scope.range.toMs],
+    [scope.xAxisOnly, period, windowFromDay, windowToDay],
   );
 
   const totals = useScopedQuery(
@@ -607,9 +645,12 @@ export function Contributors() {
     startIndex: number;
     endIndex: number;
   } | null>(null);
-  const brushRange = selection?.key === brushKey
-    ? selection
-    : { startIndex: 0, endIndex: lastChartIndex };
+  // Held steady between changes: the chart below is only rebuilt when one of its
+  // inputs is, and a fresh object here on every render would count as one.
+  const brushRange = useMemo(
+    () => (selection?.key === brushKey ? selection : { startIndex: 0, endIndex: lastChartIndex }),
+    [selection, brushKey, lastChartIndex],
+  );
   const zoomed = brushRange.startIndex > 0 || brushRange.endIndex < lastChartIndex;
 
   // The chart follows the handles immediately. Delay rebuilding the cards
@@ -622,7 +663,9 @@ export function Contributors() {
   useEffect(resetZoom, [brushKey, resetZoom]);
   useEffect(() => {
     if (selection?.key !== brushKey) return;
-    const timer = setTimeout(() => setSettledSelection(selection), 60);
+    // A transition, so a rebuild of every card gives way if the handles move
+    // again before it is done rather than holding the drag up until it finishes.
+    const timer = setTimeout(() => startTransition(() => setSettledSelection(selection)), 60);
     return () => clearTimeout(timer);
   }, [brushKey, selection]);
   const settledRange = selection?.key === brushKey && settledSelection?.key === brushKey
@@ -766,14 +809,17 @@ export function Contributors() {
    * After that a click adds an unselected series or removes a selected one, and
    * emptying the set returns to everything, the state it started in.
    */
-  const toggleKey = (key: string) =>
-    setActiveKeys((prev) => {
-      if (prev.size === 0) return new Set([key]);
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+  const toggleKey = useCallback(
+    (key: string) =>
+      setActiveKeys((prev) => {
+        if (prev.size === 0) return new Set([key]);
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      }),
+    [],
+  );
 
   /**
    * login -> stacked-by-repository series, built once for every card rather than
@@ -996,6 +1042,45 @@ export function Contributors() {
   }, [masterSeries, visibleAxis]);
   const grandTotal = cards.reduce((a, c) => a + c[metric], 0);
   const valueLabel = metricLabel(metric).toLowerCase();
+
+  /**
+   * The headline chart as one element, rebuilt only when something it draws
+   * changes. The page re-renders for plenty that the chart does not care about —
+   * a popover opening, a query settling, the cards catching up with the brush —
+   * and redrawing every mark each time is what made those feel slow.
+   */
+  const orgTimeline = useMemo(
+    () => (
+      <TimelineArea
+        data={orgChart.data}
+        series={orgChart.series}
+        shape={shape}
+        stepped={stepped}
+        stackMode={stackMode}
+        values={valueMode}
+        height={260}
+        valueLabel={valueLabel}
+        labelOf={(week) => bucketLabel(week, granularity)}
+        activeKeys={activeKeys}
+        onToggleKey={toggleKey}
+        withBrush={lastChartIndex > 0}
+        brushRange={brushRange}
+        onBrushChange={handleBrush}
+        yFit={yAxis === "fit"}
+        hideOther={hideOther}
+      />
+    ),
+    [
+      orgChart, shape, stepped, stackMode, valueMode, valueLabel, granularity, activeKeys,
+      toggleKey, lastChartIndex, brushRange, handleBrush, yAxis, hideOther,
+    ],
+  );
+
+  /** One object for every card, so an unchanged view is not a changed prop. */
+  const cardView = useMemo(
+    () => ({ shape, stepped, stackMode, valueMode, granularity, yFit: yAxis === "fit" && !sharedScale, hideOther }),
+    [shape, stepped, stackMode, valueMode, granularity, yAxis, sharedScale, hideOther],
+  );
   const loading =
     totals.isFetching || perLogin.isFetching || (daily && (dailyTotals.isFetching || dailyByLogin.isFetching));
   const grain = { day: "day", week: "week", month: "month", quarter: "quarter" }[granularity];
@@ -1182,25 +1267,7 @@ export function Contributors() {
             />
           }
         >
-          <TimelineArea
-            data={orgChart.data}
-            series={orgChart.series}
-            shape={shape}
-            stepped={stepped}
-            stackMode={stackMode}
-            values={valueMode}
-            height={260}
-            valueLabel={valueLabel}
-            labelOf={(week) => bucketLabel(week, granularity)}
-            activeKeys={activeKeys}
-            onToggleKey={toggleKey}
-            withBrush={lastChartIndex > 0}
-            brushRange={brushRange}
-            onBrushChange={handleBrush}
-            yFit={yAxis === "fit"}
-            hideOther={hideOther}
-          />
-
+          {orgTimeline}
         </ChartCard>
 
         {cards.length === 0 ? (
@@ -1261,28 +1328,29 @@ export function Contributors() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-              {cards.slice(0, limit).map((c, i) => (
-                <ContributorCardView
-                  key={c.login}
-                  card={c}
-                  rank={i + 1}
-                  metric={metric}
-                  chart={cardCharts.byLogin.get(c.login)!}
-                  yMax={sharedScale ? cardCharts.ceiling : undefined}
-                  yMin={sharedScale ? cardCharts.floor : undefined}
-                  repoCount={repos.length}
-                  view={{ shape, stepped, stackMode, valueMode, granularity, yFit: yAxis === "fit" && !sharedScale, hideOther }}
-                  controls={cardControls}
-                  showNumbers={showNumbers && !prOnly}
-                  showLines={!prOnly}
-                  span={spanByLogin.get(c.login.toLowerCase()) ?? null}
-                  theirRepoIds={reposByLogin.get(c.login.toLowerCase()) ?? []}
-                  onSetPeriod={setPeriod}
-                  onSelectRepos={setSelectedRepos}
-                />
-              ))}
-            </div>
+            <CardControlsContext.Provider value={cardControls}>
+              <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+                {cards.slice(0, limit).map((c, i) => (
+                  <ContributorCardView
+                    key={c.login}
+                    card={c}
+                    rank={i + 1}
+                    metric={metric}
+                    chart={cardCharts.byLogin.get(c.login)!}
+                    yMax={sharedScale ? cardCharts.ceiling : undefined}
+                    yMin={sharedScale ? cardCharts.floor : undefined}
+                    repoCount={repos.length}
+                    view={cardView}
+                    showNumbers={showNumbers && !prOnly}
+                    showLines={!prOnly}
+                    span={spanByLogin.get(c.login.toLowerCase()) ?? null}
+                    theirRepoIds={reposByLogin.get(c.login.toLowerCase()) ?? NO_REPO_IDS}
+                    onSetPeriod={setPeriod}
+                    onSelectRepos={setSelectedRepos}
+                  />
+                ))}
+              </div>
+            </CardControlsContext.Provider>
 
             {cards.length > limit ? (
               <div className="flex items-center justify-center gap-3">
@@ -1359,7 +1427,12 @@ export function Contributors() {
   );
 }
 
-function ContributorCardView({
+/**
+ * Memoised, and every prop is held steady by the page when its value has not
+ * changed: with two dozen cards on screen — or all of them — re-rendering each
+ * one whenever the page did was most of what the page spent its time on.
+ */
+const ContributorCardView = memo(function ContributorCardView({
   card,
   rank,
   metric,
@@ -1368,7 +1441,6 @@ function ContributorCardView({
   yMin,
   repoCount,
   view,
-  controls,
   showNumbers,
   showLines,
   span,
@@ -1397,8 +1469,6 @@ function ContributorCardView({
     yFit: boolean;
     hideOther: boolean;
   };
-  /** Shown when the card is opened full screen, where the page's own are hidden. */
-  controls: ReactNode;
   /** Set for every card at once, from the control above the grid. */
   showNumbers: boolean;
   showLines: boolean;
@@ -1467,35 +1537,40 @@ function ContributorCardView({
   );
 
   /* One element for both places: shown expanded, `ChartHeight` overrides the
-     height it was authored at, so there is nothing to keep in step. */
-  const graph =
-    view.shape === "bar" && !chart.split ? (
-      // The plain bar sparkline stays for the unbroken case: it is denser and
-      // needs no legend, which matters at two dozen cards on screen.
-      <Sparkline
-        data={chart.data as Array<{ week: number; value: number }>}
-        metricLabel={metric}
-        yMax={yMax}
-        yMin={yMin}
-        height={72}
-      />
-    ) : (
-      <TimelineArea
-        data={chart.data}
-        series={chart.series}
-        shape={view.shape}
-        stepped={view.stepped}
-        stackMode={view.stackMode}
-        values={view.valueMode}
-        height={96}
-        valueLabel={metric}
-        labelOf={(week) => bucketLabel(week, view.granularity)}
-        yMax={yMax}
-        yMin={yMin}
-        yFit={view.yFit}
-        hideOther={view.hideOther}
-      />
-    );
+     height it was authored at, so there is nothing to keep in step. Kept across
+     renders while what it draws is unchanged, so the card can re-render — its menu
+     opening, its breakdown arriving — without redrawing the chart. */
+  const graph = useMemo(
+    () =>
+      view.shape === "bar" && !chart.split ? (
+        // The plain bar sparkline stays for the unbroken case: it is denser and
+        // needs no legend, which matters at two dozen cards on screen.
+        <Sparkline
+          data={chart.data as Array<{ week: number; value: number }>}
+          metricLabel={metric}
+          yMax={yMax}
+          yMin={yMin}
+          height={72}
+        />
+      ) : (
+        <TimelineArea
+          data={chart.data}
+          series={chart.series}
+          shape={view.shape}
+          stepped={view.stepped}
+          stackMode={view.stackMode}
+          values={view.valueMode}
+          height={96}
+          valueLabel={metric}
+          labelOf={(week) => bucketLabel(week, view.granularity)}
+          yMax={yMax}
+          yMin={yMin}
+          yFit={view.yFit}
+          hideOther={view.hideOther}
+        />
+      ),
+    [chart, view, metric, yMax, yMin],
+  );
 
   return (
     <Card>
@@ -1550,7 +1625,7 @@ function ContributorCardView({
           subtitle={`#${rank} · ${full(card.commits)} commits${showLines ? `, ${full(card.additions)} added and ${full(card.deletions)} deleted` : ""}`}
           titleAfter={
             <>
-              {controls}
+              <CardControls />
               {menu}
             </>
           }
@@ -1601,4 +1676,4 @@ function ContributorCardView({
       ) : null}
     </Card>
   );
-}
+});

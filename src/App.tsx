@@ -69,7 +69,14 @@ export default function App() {
 }
 
 function Shell() {
-  const { booted, bootError, boot, token, orgs } = useApp();
+  // Selected one by one. This component is the root of every page, and taking the
+  // whole store re-rendered all of them on each store write — sync progress
+  // included, which arrives thousands of times in one run.
+  const booted = useApp((s) => s.booted);
+  const bootError = useApp((s) => s.bootError);
+  const boot = useApp((s) => s.boot);
+  const token = useApp((s) => s.token);
+  const orgs = useApp((s) => s.orgs);
   const [page, setPage] = useState<PageId>("contributors");
   const [settingsSub, setSettingsSub] = useState<SettingsSubId>("repositories");
   // Where "Back" from settings lands — the page the user was actually on, not a

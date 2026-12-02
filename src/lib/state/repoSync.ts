@@ -66,7 +66,13 @@ export function useRepoSync(
   repoIds: number[],
   endpoints: EndpointId[] = ALL_ENDPOINTS,
 ): RepoSyncController {
-  const { db, token, orgs, syncing, setSyncing, setSync, reloadSyncTime } = useApp();
+  const db = useApp((s) => s.db);
+  const token = useApp((s) => s.token);
+  const orgs = useApp((s) => s.orgs);
+  const syncing = useApp((s) => s.syncing);
+  const setSyncing = useApp((s) => s.setSyncing);
+  const setSync = useApp((s) => s.setSync);
+  const reloadSyncTime = useApp((s) => s.reloadSyncTime);
   const queryClient = useQueryClient();
   const [activeRepoId, setActiveRepoId] = useState<number | null>(null);
   const [activePair, setActivePair] = useState<string | null>(null);

@@ -124,6 +124,29 @@ export function Pulse() {
       .sort((a, b) => b.p90 - a.p90 || b.count - a.count);
   }, [openRows]);
 
+  /**
+   * One mark per merged pull request — thousands in a busy organisation. Built
+   * once per result rather than on every render of the page, most of which have
+   * nothing to do with it.
+   */
+  const mergeScatter = useMemo(
+    () => (
+      <MergeScatter
+        points={(scatter.data ?? [])
+          .map((r) => ({
+            size: Number(r.additions) + Number(r.deletions),
+            hours: Number(r.hours),
+            discussion: Number(r.comments) + Number(r.reviews),
+            label: r.title || `${r.full_name}#${r.number}`,
+            detail: `${r.full_name}#${r.number}${r.author ? ` · ${r.author}` : ""}`,
+          }))
+          .filter((p) => Number.isFinite(p.size) && Number.isFinite(p.hours) && p.hours >= 0)}
+        height={300}
+      />
+    ),
+    [scatter.data],
+  );
+
   return (
     <PageShell
       title="Pulse"
@@ -533,18 +556,7 @@ export function Pulse() {
             />
           }
         >
-          <MergeScatter
-            points={(scatter.data ?? [])
-              .map((r) => ({
-                size: Number(r.additions) + Number(r.deletions),
-                hours: Number(r.hours),
-                discussion: Number(r.comments) + Number(r.reviews),
-                label: r.title || `${r.full_name}#${r.number}`,
-                detail: `${r.full_name}#${r.number}${r.author ? ` · ${r.author}` : ""}`,
-              }))
-              .filter((p) => Number.isFinite(p.size) && Number.isFinite(p.hours) && p.hours >= 0)}
-            height={300}
-          />
+          {mergeScatter}
         </ChartCard>
       </div>
     </PageShell>

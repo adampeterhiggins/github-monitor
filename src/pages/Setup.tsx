@@ -7,7 +7,10 @@ import { Button, Callout, Card, Checkbox, Spinner } from "../components/ui";
 
 /** First-run: get a token, then pick the organisations and user accounts to analyse. */
 export function Setup() {
-  const { token, setToken, setLogin, setOrgs: saveOrgs } = useApp();
+  const token = useApp((s) => s.token);
+  const setToken = useApp((s) => s.setToken);
+  const setLogin = useApp((s) => s.setLogin);
+  const saveOrgs = useApp((s) => s.setOrgs);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

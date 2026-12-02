@@ -288,7 +288,11 @@ function SyncProblemsCard() {
 }
 
 function OrganisationCard() {
-  const { orgs, repos, syncing, addOrg, removeOrg } = useApp();
+  const orgs = useApp((s) => s.orgs);
+  const repos = useApp((s) => s.repos);
+  const syncing = useApp((s) => s.syncing);
+  const addOrg = useApp((s) => s.addOrg);
+  const removeOrg = useApp((s) => s.removeOrg);
   const queryClient = useQueryClient();
   const [orgInput, setOrgInput] = useState("");
   const [notice, setNotice] = useState<{ tone?: "critical"; text: string } | null>(null);
@@ -366,7 +370,8 @@ function OrganisationCard() {
 }
 
 function CacheCard() {
-  const { db, refreshRepos } = useApp();
+  const db = useApp((s) => s.db);
+  const refreshRepos = useApp((s) => s.refreshRepos);
   const queryClient = useQueryClient();
   const [notice, setNotice] = useState<string | null>(null);
 

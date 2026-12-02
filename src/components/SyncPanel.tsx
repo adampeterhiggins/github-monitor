@@ -48,7 +48,15 @@ function storedEndpoints(): EndpointId[] {
  * a visible warm/collect breakdown that looks like a hang.
  */
 export function SyncPanel({ compact: compactView = false }: { compact?: boolean }) {
-  const { db, token, orgs, sync, syncing, setSync, setSyncing, reloadSyncTime, refreshRepos } = useApp();
+  const db = useApp((s) => s.db);
+  const token = useApp((s) => s.token);
+  const orgs = useApp((s) => s.orgs);
+  const sync = useApp((s) => s.sync);
+  const syncing = useApp((s) => s.syncing);
+  const setSync = useApp((s) => s.setSync);
+  const setSyncing = useApp((s) => s.setSyncing);
+  const reloadSyncTime = useApp((s) => s.reloadSyncTime);
+  const refreshRepos = useApp((s) => s.refreshRepos);
   const queryClient = useQueryClient();
   const [selectedEndpoints, setSelectedEndpoints] = useState<EndpointId[]>(storedEndpoints);
   const [includeArchived, setIncludeArchived] = useState(() => localStorage.getItem(ARCHIVED_KEY) === "true");

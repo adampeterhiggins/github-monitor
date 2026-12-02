@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { keepPreviousData, useQuery, type UseQueryResult } from "@tanstack/react-query";
 import type Database from "@tauri-apps/plugin-sql";
 import { useApp } from "./state/app";
+import { useNow } from "./clock";
 import { dayKey, resolvePeriod, type ResolvedRange } from "./agg/weeks";
 import type { Logins, RepoRow } from "./db/queries";
 
@@ -90,38 +91,46 @@ export function useScope(): Scope {
   const customFrom = useApp((s) => s.customFrom);
   const customTo = useApp((s) => s.customTo);
   const xAxisOnly = !useApp((s) => s.periodFilterValues);
+  const nowMs = useNow();
 
-  const range = resolvePeriod(period, {
-    customFrom: customFrom ?? undefined,
-    customTo: customTo ?? undefined,
-  });
-  const dataRange = xAxisOnly ? resolvePeriod("all") : range;
+  // One object per distinct slice. Pages hang their memoised rows off this, and
+  // a scope rebuilt on every render — with a range a few milliseconds later than
+  // the last — made each of them recompute on every render too.
+  return useMemo(() => {
+    const now = new Date(nowMs);
+    const range = resolvePeriod(period, {
+      now,
+      customFrom: customFrom ?? undefined,
+      customTo: customTo ?? undefined,
+    });
+    const dataRange = xAxisOnly ? resolvePeriod("all", { now }) : range;
 
-  // Sorted so selection order never invalidates the cache.
-  const sortedRepos = [...repoIds].sort((a, b) => a - b);
-  const sortedLogins = [...selectedLogins].sort((a, b) => a.localeCompare(b));
-  const logins = sortedLogins.length > 0 ? sortedLogins : null;
-  const entityKey = `${sortedRepos.join(",")}:${sortedLogins.join(",")}`;
-  const periodKey = `${period}:${customFrom ?? ""}:${customTo ?? ""}:${xAxisOnly ? "axis" : "data"}`;
+    // Sorted so selection order never invalidates the cache.
+    const sortedRepos = [...repoIds].sort((a, b) => a - b);
+    const sortedLogins = [...selectedLogins].sort((a, b) => a.localeCompare(b));
+    const logins = sortedLogins.length > 0 ? sortedLogins : null;
+    const entityKey = `${sortedRepos.join(",")}:${sortedLogins.join(",")}`;
+    const periodKey = `${period}:${customFrom ?? ""}:${customTo ?? ""}:${xAxisOnly ? "axis" : "data"}`;
 
-  return {
-    db,
-    repoIds: sortedRepos,
-    logins,
-    filteredByUser: logins != null,
-    xAxisOnly,
-    range,
-    dataRange,
-    fromIso: new Date(range.fromMs).toISOString(),
-    toIso: new Date(range.toMs).toISOString(),
-    fromDay: dayKey(range.fromMs),
-    toDay: dayKey(range.toMs),
-    dataFromDay: dayKey(dataRange.fromMs),
-    dataToDay: dayKey(dataRange.toMs),
-    ready: db != null && sortedRepos.length > 0,
-    key: `${periodKey}:${entityKey}`,
-    dataKey: xAxisOnly ? `all:::${entityKey}` : `${period}:${customFrom ?? ""}:${customTo ?? ""}:${entityKey}`,
-  };
+    return {
+      db,
+      repoIds: sortedRepos,
+      logins,
+      filteredByUser: logins != null,
+      xAxisOnly,
+      range,
+      dataRange,
+      fromIso: new Date(range.fromMs).toISOString(),
+      toIso: new Date(range.toMs).toISOString(),
+      fromDay: dayKey(range.fromMs),
+      toDay: dayKey(range.toMs),
+      dataFromDay: dayKey(dataRange.fromMs),
+      dataToDay: dayKey(dataRange.toMs),
+      ready: db != null && sortedRepos.length > 0,
+      key: `${periodKey}:${entityKey}`,
+      dataKey: xAxisOnly ? `all:::${entityKey}` : `${period}:${customFrom ?? ""}:${customTo ?? ""}:${entityKey}`,
+    };
+  }, [db, repoIds, selectedLogins, period, customFrom, customTo, xAxisOnly, nowMs]);
 }
 
 /** react-query wrapper that waits for the scope and keeps the last render during refetch. */
