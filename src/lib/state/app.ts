@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type Database from "@tauri-apps/plugin-sql";
 import { getDb, getMeta } from "../db";
+import { refreshNow } from "../clock";
 import { listRepos, setRepoSelection, type RepoRow } from "../db/queries";
 import {
   getLogin,
@@ -439,11 +440,21 @@ export const useApp = create<AppState>((set, get) => ({
     applyCurrentTheme();
   },
 
-  setSync: (sync) => set({ sync }),
+  setSync: (sync) => {
+    // Pages no longer re-render on every progress update, so nothing else moves
+    // their date window along during a long sync. This is a no-op until the
+    // minute changes.
+    refreshNow();
+    set({ sync });
+  },
   setSyncing: (syncing) => set({ syncing }),
   bumpProbeStamp: () => set({ probeStamp: get().probeStamp + 1 }),
 
   reloadSyncTime: async () => {
+    // Callers invalidate every query straight after this. Bringing the clock up
+    // to date first — before the read below yields — means the pages have
+    // re-rendered with a window that covers what the sync just wrote.
+    refreshNow();
     const db = get().db;
     if (!db) return;
     set({ lastSyncAt: await getMeta(db, "last_sync_at") });
