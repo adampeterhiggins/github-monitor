@@ -20,13 +20,14 @@ import {
   YAxis,
   ZAxis,
 } from "recharts";
-import { useLayoutEffect, useMemo, useState, type FocusEvent, type MouseEvent } from "react";
+import { useId, useLayoutEffect, useMemo, useState, type FocusEvent, type MouseEvent } from "react";
 import { useVizPalette } from "../lib/viz/useVizPalette";
 import { sequentialStep, seriesColorCycled, OTHER_COLOR, type VizPalette } from "../lib/viz/palette";
 import { formatShort, formatDate, weekTickFormatter } from "../lib/agg/weeks";
 import { downsampleRows, toShares } from "../lib/agg/series";
 import { fitAxis } from "../lib/viz/axis";
 import { compact, full, useChartHeight } from "./ui";
+import { BarGrowOrigin, MOTION_AREA, MOTION_LINE } from "./chartMotion";
 
 /**
  * The height a chart was authored at, unless something above it — an expanded
@@ -58,6 +59,16 @@ function useElementWidth(el: HTMLElement | null): number | null {
     return () => observer.disconnect();
   }, [el]);
   return width;
+}
+
+/** Whether the system asks for less motion; charts then draw without animating. */
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+}
+
+/** A `useId` usable in a class name or an SVG id. */
+function useCssId(): string {
+  return `c${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
 }
 
 /** How a chart may thin its rows to fit its width. See `downsampleRows`. */
@@ -366,6 +377,8 @@ export function TimelineArea({
 }) {
   const palette = useVizPalette();
   const h = useHeight(height);
+  const motion = animate && !prefersReducedMotion();
+  const chartId = useCssId();
   const stacked = stackMode === "stacked";
   const normalised = values === "share";
   /* Shares are computed rather than left to `stackOffset="expand"` (see toShares),
@@ -529,7 +542,10 @@ export function TimelineArea({
   ) : null;
 
   return (
-    <div ref={setFrame}>
+    <div
+      ref={setFrame}
+      className={motion ? (shape === "bar" ? `chart-grow ${chartId}` : "chart-reveal") : undefined}
+    >
       <ResponsiveContainer width="100%" height={h}>
         {shape === "bar" ? (
           <BarChart
@@ -548,9 +564,11 @@ export function TimelineArea({
                 fillOpacity={dim(s.key)}
                 maxBarSize={BAR_MAX}
                 radius={!stacked || i === drawn.length - 1 ? geom.radius : [0, 0, 0, 0]}
-                isAnimationActive={animate}
+                // Animated by the browser, not by Recharts: see chartMotion.tsx.
+                isAnimationActive={false}
               />
             ))}
+            {motion ? <BarGrowOrigin scope={chartId} /> : null}
             {brush}
           </BarChart>
         ) : shape === "line" ? (
@@ -563,6 +581,7 @@ export function TimelineArea({
             {drawn.map((s) => (
               <Line
                 key={s.key}
+                id={`${chartId}-${s.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`}
                 type={stepped ? "stepAfter" : "monotone"}
                 dataKey={s.key}
                 stroke={s.color}
@@ -572,7 +591,8 @@ export function TimelineArea({
                 strokeLinejoin="round"
                 dot={false}
                 activeDot={{ r: 4, strokeWidth: 2, stroke: palette.surface }}
-                isAnimationActive={animate}
+                isAnimationActive={false}
+                shape={motion ? MOTION_LINE : undefined}
               />
             ))}
             {brush}
@@ -587,6 +607,7 @@ export function TimelineArea({
             {drawn.map((s) => (
               <Area
                 key={s.key}
+                id={`${chartId}-${s.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`}
                 type={stepped ? "stepAfter" : "monotone"}
                 dataKey={s.key}
                 stackId={stacked ? "stack" : undefined}
@@ -597,7 +618,8 @@ export function TimelineArea({
                 fillOpacity={(stacked ? 0.75 : 0.12) * dim(s.key)}
                 dot={false}
                 activeDot={{ r: 4, strokeWidth: 2, stroke: palette.surface }}
-                isAnimationActive={animate}
+                isAnimationActive={false}
+                shape={motion ? MOTION_AREA : undefined}
               />
             ))}
             {brush}
@@ -721,6 +743,8 @@ export function Sparkline({
   // Small multiples all carry the same single series, so the all-pairs series cap
   // does not bite here — every card is slot 1.
   const color = palette.series[colorIndex] ?? palette.series[0];
+  const motion = !prefersReducedMotion();
+  const chartId = useCssId();
   const [frame, setFrame] = useState<HTMLDivElement | null>(null);
   const width = useElementWidth(downsample ? frame : null);
   // The right-hand axis and margins take about 40px.
@@ -738,7 +762,7 @@ export function Sparkline({
   if (downsample && width == null) return <div ref={setFrame} style={{ height: h }} />;
 
   return (
-    <div ref={setFrame}>
+    <div ref={setFrame} className={motion ? `chart-grow ${chartId}` : undefined}>
       <ResponsiveContainer width="100%" height={h}>
         <BarChart
           data={plotted}
@@ -787,7 +811,9 @@ export function Sparkline({
             /* A week with activity must paint at least a pixel, or low-but-nonzero
                weeks vanish and read the same as silence. */
             minPointSize={1}
+            isAnimationActive={false}
           />
+          {motion ? <BarGrowOrigin scope={chartId} /> : null}
         </BarChart>
       </ResponsiveContainer>
     </div>

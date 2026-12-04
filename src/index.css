@@ -198,3 +198,41 @@ input[type="range"].slider::-moz-range-thumb {
 .recharts-surface:focus {
   outline: none;
 }
+
+/* Chart entrance: the left-to-right sweep Recharts drew in JavaScript, as a CSS
+   clip so the browser runs it. See components/chartMotion.tsx. */
+@keyframes chart-reveal {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+.chart-reveal .recharts-area,
+.chart-reveal .recharts-line {
+  animation: chart-reveal 1.5s ease both;
+}
+
+/* Bars grow from the zero line, as Recharts' did: one transform per series. The
+   origin is written per chart by BarGrowOrigin. */
+@keyframes chart-grow {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: none;
+  }
+}
+.chart-grow .recharts-bar-rectangles {
+  transform-box: view-box;
+  animation: chart-grow 0.4s ease both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chart-reveal .recharts-area,
+  .chart-reveal .recharts-line,
+  .chart-grow .recharts-bar-rectangles {
+    animation: none;
+  }
+}
