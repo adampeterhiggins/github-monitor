@@ -671,10 +671,10 @@ try {
     return { report: JSON.stringify(report(args.revision)), metadata: JSON.stringify({ version: 2, revision: args.revision, options: options0 }), cacheRef: `head-${++refs}` };
   };
   setScanner(scanner);
-  const syncOptions = { db: sdb, token: "fixture-token", orgs: ["org"], endpoints: ["line_ownership"], repoIds: [1, 2, 3] };
+  const syncOptions = { db: sdb, token: "fixture-token", orgs: ["org"], endpoints: ["line_ownership"] };
   await lib.runSync(syncOptions);
   assert.equal(maxPreparations, 2, "both repositories prepare concurrently");
-  assert.equal(scans.length, 2, "every selected non-archived repository is scanned");
+  assert.equal(scans.length, 2, "without an explicit list, every non-archived repository is scanned");
   assert.ok(scans.every((s) => s.previousRef === null && s.previousJson === null));
   assert.equal(walks.length, 2);
   assert.ok(walks.every((w) => w.checkpointRef === null && w.generation === 1 && w.engine === "replay"), "replay is the default engine");
@@ -733,7 +733,11 @@ try {
   await lib.runSync({ ...syncOptions, repoIds: [2] });
   assert.deepEqual(walks.map((w) => w.engine), ["blame"], "choosing blame in Settings is honoured");
   localStorage.removeItem("github-monitor.ownership.engine");
-  pass("sync: reset on rewrite, verification against the HEAD scan, replay falls back to blame");
+  scans = [];
+  await lib.runSync({ ...syncOptions, repoIds: [2, 3] });
+  assert.equal(scans.length, 1, "only the archived repository needs a scan");
+  assert.equal((await lib.ownershipRevisions(sdb, [3]))[0].hasReport, true, "an archived repository chosen by id is synced");
+  pass("sync: reset on rewrite, verification against the HEAD scan, replay falls back to blame, explicit archived selection");
 
   {
     const byOrg = {

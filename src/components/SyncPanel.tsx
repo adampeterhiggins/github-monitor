@@ -20,7 +20,6 @@ import { Button, Callout, Card, CardHeader, Checkbox, DataTable, OnlyButton, Spi
 const ENDPOINT_KEY = "github-monitor.syncEndpoints";
 /** Every dimension that existed when the selection was saved. */
 const KNOWN_ENDPOINTS_KEY = "github-monitor.syncEndpointsKnown";
-const ARCHIVED_KEY = "github-monitor.syncIncludeArchived";
 /** What a selection saved before the known list was recorded could have chosen from. */
 const ENDPOINTS_BEFORE_KNOWN: EndpointId[] = ALL_ENDPOINTS.filter((id) => id !== "commits");
 
@@ -59,28 +58,16 @@ export function SyncPanel({ compact: compactView = false }: { compact?: boolean 
   const refreshRepos = useApp((s) => s.refreshRepos);
   const queryClient = useQueryClient();
   const [selectedEndpoints, setSelectedEndpoints] = useState<EndpointId[]>(storedEndpoints);
-  const [includeArchived, setIncludeArchived] = useState(() => localStorage.getItem(ARCHIVED_KEY) === "true");
   const [fatal, setFatal] = useState<string | null>(null);
 
-  const repos = useApp((s) => s.repos);
   const selectedRepoIds = useApp((s) => s.selectedRepoIds);
-  const archivedCount = useMemo(() => repos.filter((r) => r.archived).length, [repos]);
-
-  // Resume counts must match what this run will actually fetch. The bulk sync
-  // skips archived repositories unless the user opts them in, so leave them out
-  // of the outstanding total when the box is unchecked.
-  const workRepoIds = useMemo(() => {
-    if (includeArchived) return selectedRepoIds;
-    const archived = new Set(repos.filter((r) => r.archived).map((r) => r.id));
-    return selectedRepoIds.filter((id) => !archived.has(id));
-  }, [selectedRepoIds, repos, includeArchived]);
 
   // What a resume would actually do, so the offer can be specific rather than
   // asking the user to run a sync to find out.
   const work = useQuery({
-    queryKey: ["outstanding-work", workRepoIds.join(","), selectedEndpoints.join(","), syncing],
-    enabled: db != null && workRepoIds.length > 0,
-    queryFn: () => outstandingWork(db!, workRepoIds, selectedEndpoints),
+    queryKey: ["outstanding-work", selectedRepoIds.join(","), selectedEndpoints.join(","), syncing],
+    enabled: db != null && selectedRepoIds.length > 0,
+    queryFn: () => outstandingWork(db!, selectedRepoIds, selectedEndpoints),
     staleTime: 5_000,
   });
 
@@ -97,7 +84,6 @@ export function SyncPanel({ compact: compactView = false }: { compact?: boolean 
         mode,
         endpoints: selectedEndpoints,
         repoIds: selectedRepoIds,
-        includeArchived,
         signal: controller.signal,
         onProgress: setSync,
       });
@@ -112,7 +98,7 @@ export function SyncPanel({ compact: compactView = false }: { compact?: boolean 
       finishSync(controller);
       setSyncing(false);
     }
-  }, [db, token, orgs, selectedEndpoints, selectedRepoIds, includeArchived, setSync, setSyncing, refreshRepos, reloadSyncTime, queryClient, work]);
+  }, [db, token, orgs, selectedEndpoints, selectedRepoIds, setSync, setSyncing, refreshRepos, reloadSyncTime, queryClient, work]);
 
   const cancel = () => cancelSync();
 
@@ -120,10 +106,6 @@ export function SyncPanel({ compact: compactView = false }: { compact?: boolean 
     localStorage.setItem(ENDPOINT_KEY, JSON.stringify(ids));
     localStorage.setItem(KNOWN_ENDPOINTS_KEY, JSON.stringify(ALL_ENDPOINTS));
     setSelectedEndpoints(ids);
-  };
-  const applyArchived = (value: boolean) => {
-    localStorage.setItem(ARCHIVED_KEY, String(value));
-    setIncludeArchived(value);
   };
   const canSync = Boolean(db && token && orgs.length && selectedRepoIds.length > 0 && selectedEndpoints.length > 0);
 
@@ -237,7 +219,7 @@ export function SyncPanel({ compact: compactView = false }: { compact?: boolean 
         </div>
       ) : null}
 
-      <CommitBackfillNotice repoIds={workRepoIds} />
+      <CommitBackfillNotice repoIds={selectedRepoIds} />
 
       {!syncing && work.data && !work.data.resumable && work.data.complete > 0 ? (
         <p className="mb-3 text-[12px] text-ink-secondary">
@@ -258,23 +240,6 @@ export function SyncPanel({ compact: compactView = false }: { compact?: boolean 
         <>
           <div className="mt-3 border-t border-hairline pt-3">
             <p className="mb-2 text-[12px] font-medium text-ink">What to sync</p>
-            <div className="mb-3">
-              <Checkbox
-                checked={includeArchived}
-                disabled={syncing}
-                onChange={applyArchived}
-                label={
-                  <span className="text-ink-secondary">
-                    Include archived
-                    {archivedCount > 0 ? ` (${full(archivedCount)})` : ""}
-                  </span>
-                }
-              />
-              <p className="mt-1 ml-[22px] text-[11px] leading-relaxed text-ink-muted">
-                A bulk sync skips archived repositories to save API quota. Turn this on to
-                resume or re-sync them in the same run.
-              </p>
-            </div>
             <p className="mb-3 text-[11px] leading-relaxed text-ink-muted">
               Line ownership saves each repository’s commit and surviving-line attribution.
               The first sync downloads full Git history; later syncs fetch new history and

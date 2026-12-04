@@ -236,7 +236,10 @@ export interface SyncOptions {
   /** Every organisation or user account to inventory; targets are drawn from all of them. */
   orgs: string[];
   endpoints?: EndpointId[];
-  /** Restrict to these repo ids; defaults to every non-archived repo. */
+  /**
+   * Restrict to these repo ids, archived or not: an explicit choice is honoured.
+   * Without it, every non-archived repo (plus archived ones with `includeArchived`).
+   */
   repoIds?: number[];
   includeArchived?: boolean;
   /** Skip repos with no pushes since this ISO date. */
@@ -500,7 +503,9 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
   }
 
   const targets: RepoTarget[] = repos
-    .filter((r) => (includeArchived ? true : !r.archived))
+    // Repositories the user picked by id are synced even when archived; the
+    // archived default only applies when no explicit list was given.
+    .filter((r) => (includeArchived || options.repoIds ? true : !r.archived))
     .filter((r) => !r.disabled)
     .filter((r) => (options.repoIds ? options.repoIds.includes(r.id) : true))
     .filter((r) => (activeSince ? (r.pushed_at ?? "") >= activeSince : true))
