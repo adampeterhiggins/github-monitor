@@ -1,4 +1,4 @@
-import { Activity, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { useApp, startThemeSync } from "./lib/state/app";
 import { useUpdates } from "./lib/state/updates";
@@ -82,15 +82,6 @@ function Shell() {
   // Where "Back" from settings lands — the page the user was actually on, not a
   // fixed default.
   const lastContentPage = useRef<PageId>("contributors");
-  /**
-   * Pages visited so far, kept mounted (hidden) after you leave them. Coming back
-   * from Settings used to rebuild a page from nothing — every derived series
-   * recomputed and every chart laid out again — which on a large history took
-   * seconds. Hidden pages keep their state and memoised data; React disconnects
-   * their effects while hidden and only gets to their updates when idle.
-   */
-  const [keptPages, setKeptPages] = useState<PageId[]>(["contributors"]);
-  if (page !== "settings" && !keptPages.includes(page)) setKeptPages([...keptPages, page]);
 
   useEffect(() => {
     void boot();
@@ -129,6 +120,8 @@ function Shell() {
     setPage(p);
   };
 
+  const contentPage = page === "settings" ? lastContentPage.current : page;
+
   const openSettings = (sub?: SettingsSubId) => {
     if (sub) setSettingsSub(sub);
     setPage("settings");
@@ -148,12 +141,22 @@ function Shell() {
       ) : (
         <Sidebar page={page} onNavigate={navigate} onOpenSettings={openSettings} />
       )}
-      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {keptPages.map((id) => (
-          <Activity key={id} mode={id === page ? "visible" : "hidden"}>
-            <Page page={id} settingsSub={settingsSub} />
-          </Activity>
-        ))}
+      <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* The page Settings returns to stays mounted underneath it. Coming back
+            used to rebuild it from nothing, which on a large history meant every
+            series recomputed and every chart drawn again: seconds. Hidden with
+            content-visibility at its full size, so it is neither painted nor laid
+            out while away, and nothing in it resizes or redraws on the way back.
+            Not React's <Activity>: revealing that re-runs every effect, and the
+            charts re-registering each series took most of a second. */}
+        <div
+          key={contentPage}
+          inert={page === "settings"}
+          className={page === "settings" ? "absolute inset-0 flex flex-col" : "flex min-h-0 flex-1 flex-col"}
+          style={page === "settings" ? { contentVisibility: "hidden" } : undefined}
+        >
+          <Page page={contentPage} settingsSub={settingsSub} />
+        </div>
         {page === "settings" ? <Page page="settings" settingsSub={settingsSub} /> : null}
       </main>
     </div>
