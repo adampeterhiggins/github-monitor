@@ -932,6 +932,55 @@ export function ChartHeight({ value, children }: { value: number; children: Reac
 /** Null unless a `ChartHeight` above asked for a specific height. */
 export const useChartHeight = () => useContext(HeightContext);
 
+/** The nearest ancestor that scrolls vertically, or null for the viewport. */
+function scrollParent(el: HTMLElement): HTMLElement | null {
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    const overflow = getComputedStyle(node).overflowY;
+    if (overflow === "auto" || overflow === "scroll") return node;
+  }
+  return null;
+}
+
+/**
+ * Mount `children` once they come near the screen, and keep them mounted after.
+ *
+ * For long lists of charts: only a few contributor cards are on screen at once,
+ * and drawing two dozen of them up front is what made the page slow to appear.
+ * Until then a block of `height` holds the space, so the scrollbar is about right.
+ * Once mounted they stay, so scrolling back up does not replay their animation.
+ */
+export function WhenVisible({
+  height,
+  margin = 400,
+  children,
+}: {
+  height: number;
+  /** How far outside the scrolled area to start, in pixels. */
+  margin?: number;
+  children: ReactNode;
+}) {
+  const [el, setEl] = useState<HTMLDivElement | null>(null);
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    if (!el || seen) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setSeen(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) setSeen(true);
+      },
+      // The margin only extends the root, so the root has to be the scroller
+      // itself rather than the viewport.
+      { root: scrollParent(el), rootMargin: `${margin}px 0px` },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [el, seen, margin]);
+  return seen ? <>{children}</> : <div ref={setEl} style={{ height }} />;
+}
+
 /**
  * The page's filter row, offered to whatever might want to repeat it.
  *

@@ -20,11 +20,11 @@ import {
   YAxis,
   ZAxis,
 } from "recharts";
-import { useMemo, useState, type FocusEvent, type MouseEvent } from "react";
+import { useLayoutEffect, useMemo, useState, type FocusEvent, type MouseEvent } from "react";
 import { useVizPalette } from "../lib/viz/useVizPalette";
 import { sequentialStep, seriesColorCycled, OTHER_COLOR, type VizPalette } from "../lib/viz/palette";
 import { formatShort, formatDate, weekTickFormatter } from "../lib/agg/weeks";
-import { toShares } from "../lib/agg/series";
+import { downsampleRows, toShares } from "../lib/agg/series";
 import { fitAxis } from "../lib/viz/axis";
 import { compact, full, useChartHeight } from "./ui";
 
@@ -35,6 +35,33 @@ import { compact, full, useChartHeight } from "./ui";
 function useHeight(authored: number): number {
   return useChartHeight() ?? authored;
 }
+
+/**
+ * The width of `el`, rounded up to 16px so a resize does not re-thin the data on
+ * every pixel. Null until it has been measured, and it keeps its last value while
+ * the element is hidden rather than dropping to zero.
+ *
+ * Measured in a layout effect, so the first paint already has it.
+ */
+function useElementWidth(el: HTMLElement | null): number | null {
+  const [width, setWidth] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (!el) return;
+    const read = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) setWidth(Math.ceil(w / 16) * 16);
+    };
+    read();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(read);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [el]);
+  return width;
+}
+
+/** How a chart may thin its rows to fit its width. See `downsampleRows`. */
+export type Downsample = "level" | "peak";
 
 /* ── Shared chart chrome ────────────────────────────────────────────────────
    Mark specs are fixed: bars <= 24px with a 4px rounded data-end square at the
@@ -282,11 +309,18 @@ export function TimelineArea({
   animate = true,
   yFit = false,
   hideOther = false,
+  downsample,
 }: {
   data: Array<Record<string, number>>;
   series: StackSeriesSpec[];
   height?: number;
   shape?: TimelineShape;
+  /**
+   * Thin the rows to about one per pixel of plot, measured from the chart's own
+   * width. For small multiples, where a long daily history is far denser than the
+   * plot can show. Not for a chart with a brush, whose handles index the rows.
+   */
+  downsample?: Downsample;
   /** Hold each value until the next bucket starts. Applies to lines and areas. */
   stepped?: boolean;
   /** Off for dense histories: animating thousands of marks delays every control change. */
@@ -332,9 +366,6 @@ export function TimelineArea({
 }) {
   const palette = useVizPalette();
   const h = useHeight(height);
-  const tick = weekTickFormatter(data.map((d) => d.week));
-  const visibleCount = brushRange ? brushRange.endIndex - brushRange.startIndex + 1 : data.length;
-  const geom = barGeometry(visibleCount, BAR_RADIUS);
   const stacked = stackMode === "stacked";
   const normalised = values === "share";
   /* Shares are computed rather than left to `stackOffset="expand"` (see toShares),
@@ -373,12 +404,28 @@ export function TimelineArea({
   // A fresh array every render makes the brush treat the data as new and reset,
   // which re-renders, which builds another array. Expanded charts show that as a shake.
   const seriesKey = series.map((s) => s.key).join("\0");
-  const plotted = useMemo(
-    () => (normalised ? toShares(data, seriesKey ? seriesKey.split("\0") : []) : data),
-    [normalised, data, seriesKey],
+  const [frame, setFrame] = useState<HTMLDivElement | null>(null);
+  const width = useElementWidth(downsample ? frame : null);
+  // Y axis and margins take about 60px; the rest is plot.
+  const sampled = useMemo(
+    () =>
+      downsample && width != null
+        ? downsampleRows(data, seriesKey ? seriesKey.split("\0") : [], width - 60, downsample)
+        : data,
+    [downsample, width, data, seriesKey],
   );
+  const plotted = useMemo(
+    () => (normalised ? toShares(sampled, seriesKey ? seriesKey.split("\0") : []) : sampled),
+    [normalised, sampled, seriesKey],
+  );
+  const tick = weekTickFormatter(plotted.map((d) => d.week));
+  const visibleCount = brushRange ? brushRange.endIndex - brushRange.startIndex + 1 : plotted.length;
+  const geom = barGeometry(visibleCount, BAR_RADIUS);
 
   if (data.length === 0 || series.length === 0) return <NoData height={h} />;
+  // Not measured yet: hold the space, and draw once the width is known — which
+  // the layout effect settles before anything is painted.
+  if (downsample && width == null) return <div ref={setFrame} style={{ height: h }} />;
   const visible = brushRange && visibleCount < plotted.length
     ? plotted.slice(brushRange.startIndex, brushRange.endIndex + 1)
     : plotted;
@@ -389,7 +436,7 @@ export function TimelineArea({
   /* The tooltip always reports the real numbers, so it reads off the untouched
      rows rather than whatever was plotted. */
   const rawByWeek =
-    plotted === data ? null : new Map(data.map((row) => [row.week, row] as const));
+    normalised ? new Map(data.map((row) => [row.week, row] as const)) : null;
   // Fitted to every series, not just the highlighted ones: highlighting only dims
   // the rest, so the axis must stay put for them to keep their place.
   const fit = yFit ? fitAxis(visible, drawn.map((s) => s.key), stacked && shape !== "line", normalised) : null;
@@ -482,7 +529,7 @@ export function TimelineArea({
   ) : null;
 
   return (
-    <div>
+    <div ref={setFrame}>
       <ResponsiveContainer width="100%" height={h}>
         {shape === "bar" ? (
           <BarChart
@@ -653,11 +700,14 @@ export function Sparkline({
   metricLabel,
   yMax,
   yMin = 0,
+  downsample,
 }: {
   data: WeekDatum[];
   height?: number;
   colorIndex?: number;
   metricLabel: string;
+  /** Thin the bars to about one per pixel of plot, as `TimelineArea` does. */
+  downsample?: Downsample;
   /**
    * Shared upper bound across a set of small multiples. Without it each card
    * self-scales and two very different contributors draw identical-looking charts.
@@ -671,63 +721,76 @@ export function Sparkline({
   // Small multiples all carry the same single series, so the all-pairs series cap
   // does not bite here — every card is slot 1.
   const color = palette.series[colorIndex] ?? palette.series[0];
-  const tick = weekTickFormatter(data.map((d) => d.week));
-  const geom = barGeometry(data.length, [2, 2, 0, 0]);
+  const [frame, setFrame] = useState<HTMLDivElement | null>(null);
+  const width = useElementWidth(downsample ? frame : null);
+  // The right-hand axis and margins take about 40px.
+  const plotted = useMemo(
+    () =>
+      downsample && width != null
+        ? downsampleRows(data, ["value"], width - 40, downsample)
+        : data,
+    [downsample, width, data],
+  );
+  const tick = weekTickFormatter(plotted.map((d) => d.week));
+  const geom = barGeometry(plotted.length, [2, 2, 0, 0]);
 
   if (data.length === 0) return <NoData height={h} compactMessage />;
+  if (downsample && width == null) return <div ref={setFrame} style={{ height: h }} />;
 
   return (
-    <ResponsiveContainer width="100%" height={h}>
-      <BarChart
-        data={data}
-        margin={{ top: 4, right: 4, bottom: 0, left: 0 }}
-        barCategoryGap={geom.gap}
-      >
-        <CartesianGrid {...gridProps(palette)} />
-        <XAxis
-          dataKey="week"
-          {...axisProps(palette)}
-          tick={{ fill: palette.inkMuted, fontSize: 10 }}
-          tickFormatter={tick}
-          minTickGap={34}
-          axisLine={false}
-        />
-        <YAxis
-          {...axisProps(palette)}
-          orientation="right"
-          width={30}
-          axisLine={false}
-          tick={{ fill: palette.inkMuted, fontSize: 9 }}
-          tickCount={3}
-          allowDecimals={false}
-          domain={yMax != null ? [yMin, yMax] : undefined}
-          tickFormatter={compact}
-        />
-        <Tooltip
-          cursor={{ fill: palette.mode === "dark" ? "rgba(255,255,255,0.06)" : "rgba(11,11,11,0.04)" }}
-          content={({ active, payload }) => {
-            if (!active || !payload?.length) return null;
-            const d = payload[0].payload as WeekDatum;
-            return (
-              <TooltipShell
-                palette={palette}
-                heading={`Week of ${formatDate(d.week * 1000)}`}
-                rows={[{ label: metricLabel, value: full(d.value), color }]}
-              />
-            );
-          }}
-        />
-        <Bar
-          dataKey="value"
-          fill={color}
-          maxBarSize={14}
-          radius={geom.radius}
-          /* A week with activity must paint at least a pixel, or low-but-nonzero
-             weeks vanish and read the same as silence. */
-          minPointSize={1}
-        />
-      </BarChart>
-    </ResponsiveContainer>
+    <div ref={setFrame}>
+      <ResponsiveContainer width="100%" height={h}>
+        <BarChart
+          data={plotted}
+          margin={{ top: 4, right: 4, bottom: 0, left: 0 }}
+          barCategoryGap={geom.gap}
+        >
+          <CartesianGrid {...gridProps(palette)} />
+          <XAxis
+            dataKey="week"
+            {...axisProps(palette)}
+            tick={{ fill: palette.inkMuted, fontSize: 10 }}
+            tickFormatter={tick}
+            minTickGap={34}
+            axisLine={false}
+          />
+          <YAxis
+            {...axisProps(palette)}
+            orientation="right"
+            width={30}
+            axisLine={false}
+            tick={{ fill: palette.inkMuted, fontSize: 9 }}
+            tickCount={3}
+            allowDecimals={false}
+            domain={yMax != null ? [yMin, yMax] : undefined}
+            tickFormatter={compact}
+          />
+          <Tooltip
+            cursor={{ fill: palette.mode === "dark" ? "rgba(255,255,255,0.06)" : "rgba(11,11,11,0.04)" }}
+            content={({ active, payload }) => {
+              if (!active || !payload?.length) return null;
+              const d = payload[0].payload as WeekDatum;
+              return (
+                <TooltipShell
+                  palette={palette}
+                  heading={`Week of ${formatDate(d.week * 1000)}`}
+                  rows={[{ label: metricLabel, value: full(d.value), color }]}
+                />
+              );
+            }}
+          />
+          <Bar
+            dataKey="value"
+            fill={color}
+            maxBarSize={14}
+            radius={geom.radius}
+            /* A week with activity must paint at least a pixel, or low-but-nonzero
+               weeks vanish and read the same as silence. */
+            minPointSize={1}
+          />
+        </BarChart>
+      </ResponsiveContainer>
+    </div>
   );
 }
 

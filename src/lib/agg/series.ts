@@ -87,9 +87,17 @@ export function rollUp(rows: WideRow[], seriesKeys: string[], granularity: Granu
  * plateaus rather than dropping to zero — a cumulative series that falls is simply
  * wrong, and it is the easiest mistake to make here.
  */
-export function toCumulative(rows: WideRow[], seriesKeys: string[]): WideRow[] {
+export function toCumulative(
+  rows: WideRow[],
+  seriesKeys: string[],
+  /**
+   * Running totals carried in from before the first row, for a chart that only
+   * materialises the buckets it shows but still counts from the start of history.
+   */
+  start?: Readonly<Record<string, number>>,
+): WideRow[] {
   const running: Record<string, number> = {};
-  for (const k of seriesKeys) running[k] = 0;
+  for (const k of seriesKeys) running[k] = start?.[k] ?? 0;
 
   return rows.map((row) => {
     const out: WideRow = { week: row.week };
@@ -192,6 +200,56 @@ export function toShares(rows: WideRow[], keys: readonly string[]): WideRow[] {
     for (const k of keys) out[k] = churn === 0 ? 0 : (row[k] ?? 0) / churn;
     return out;
   });
+}
+
+/**
+ * Thin a series to at most `maxPoints` rows, for a chart narrower than its data.
+ *
+ * A plot a few hundred pixels wide cannot show a thousand days, but it still pays
+ * to lay out, stack and path every one of them. Every row kept is a real row, so
+ * a tooltip still reports a real bucket and its true values:
+ *
+ * - `level` keeps the last row of each stretch. Right for running totals, which
+ *   are exact at every point they are read and end on the final total.
+ * - `peak` keeps the row with the most movement across all series. Right for
+ *   per-period values, where taking every nth day would drop the spikes that are
+ *   the point of the chart, and averaging would shrink them.
+ */
+export function downsampleRows<R extends object>(
+  rows: R[],
+  keys: readonly string[],
+  maxPoints: number,
+  mode: "level" | "peak",
+): R[] {
+  const target = Math.max(2, Math.floor(maxPoints));
+  if (rows.length <= target) return rows;
+
+  const step = rows.length / target;
+  const out: R[] = [];
+  for (let b = 0; b < target; b++) {
+    const from = Math.floor(b * step);
+    const to = Math.min(rows.length, Math.floor((b + 1) * step));
+    if (to <= from) continue;
+    if (mode === "level") {
+      out.push(rows[to - 1]);
+      continue;
+    }
+    let best = rows[from];
+    let bestSize = -1;
+    for (let i = from; i < to; i++) {
+      let size = 0;
+      const row = rows[i] as Record<string, unknown>;
+      for (const k of keys) size += Math.abs(Number(row[k] ?? 0));
+      if (size > bestSize) {
+        best = rows[i];
+        bestSize = size;
+      }
+    }
+    out.push(best);
+  }
+  // Running totals keep their starting point too, so the line starts where the data does.
+  if (mode === "level" && out[0] !== rows[0]) out.unshift(rows[0]);
+  return out;
 }
 
 /** Label for a bucket, given the granularity it was built at. */

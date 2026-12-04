@@ -120,6 +120,8 @@ function Shell() {
     setPage(p);
   };
 
+  const contentPage = page === "settings" ? lastContentPage.current : page;
+
   const openSettings = (sub?: SettingsSubId) => {
     if (sub) setSettingsSub(sub);
     setPage("settings");
@@ -139,8 +141,23 @@ function Shell() {
       ) : (
         <Sidebar page={page} onNavigate={navigate} onOpenSettings={openSettings} />
       )}
-      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <Page page={page} settingsSub={settingsSub} />
+      <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* The page Settings returns to stays mounted underneath it. Coming back
+            used to rebuild it from nothing, which on a large history meant every
+            series recomputed and every chart drawn again: seconds. Hidden with
+            content-visibility at its full size, so it is neither painted nor laid
+            out while away, and nothing in it resizes or redraws on the way back.
+            Not React's <Activity>: revealing that re-runs every effect, and the
+            charts re-registering each series took most of a second. */}
+        <div
+          key={contentPage}
+          inert={page === "settings"}
+          className={page === "settings" ? "absolute inset-0 flex flex-col" : "flex min-h-0 flex-1 flex-col"}
+          style={page === "settings" ? { contentVisibility: "hidden" } : undefined}
+        >
+          <Page page={contentPage} settingsSub={settingsSub} />
+        </div>
+        {page === "settings" ? <Page page="settings" settingsSub={settingsSub} /> : null}
       </main>
     </div>
   );

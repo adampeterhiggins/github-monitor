@@ -32,11 +32,13 @@ import {
   listContributorMeta,
   weeklyByRepo,
   type ContributorWeekRow,
+  type LoginRepoWeekRow,
 } from "../lib/db/queries";
 import { buildStacks } from "../lib/agg/stacks";
 import {
   bucketLabel,
   bucketNextStart,
+  bucketStart,
   chartBounds,
   rollUp,
   sliceAxisRows,
@@ -73,6 +75,7 @@ import {
   MenuButton,
   Modal,
   Segmented,
+  WhenVisible,
   compact,
   full,
 } from "../components/ui";
@@ -209,26 +212,22 @@ function persist<T>(key: string, value: T, set: (v: T) => void) {
  * how tall each row draws, and re-deriving them is how they drift.
  */
 function buildCardChart(
-  card: ContributorCard,
-  repoStack: ReturnType<typeof buildStacks> | null,
-  metric: ContributionMetric,
+  series: Array<{ key: string; label: string; slot: number | null }>,
+  base: Array<Record<string, number>>,
+  /** Running totals from before `base` begins; only read when cumulative. */
+  baseline: Record<string, number> | undefined,
+  split: boolean,
   granularity: Granularity,
   cumulative: boolean,
   axisWindow?: { fromMs: number; toMs: number } | null,
 ) {
-  const series = repoStack
-    ? repoStack.series.map((sr) => ({ key: sr.key, label: sr.label, slot: sr.slot }))
-    : [{ key: "value", label: metric, slot: 0 }];
   const keys = series.map((sr) => sr.key);
-  const base: Array<Record<string, number>> = repoStack
-    ? repoStack.data
-    : card.weeks.map((w) => ({ week: w.week, value: w.value }));
   const rolled = rollUp(base, keys, granularity);
-  const computed = cumulative ? toCumulative(rolled, keys) : rolled;
+  const computed = cumulative ? toCumulative(rolled, keys, baseline) : rolled;
   return {
     series,
     keys,
-    split: repoStack !== null,
+    split,
     data: axisWindow ? sliceAxisRows(computed, axisWindow.fromMs, axisWindow.toMs, granularity) : computed,
   };
 }
@@ -242,7 +241,6 @@ interface ContributorCard {
   deletions: number;
   /** Derived, not stored — see `metricValue`. Held here so `card[metric]` works. */
   net: number;
-  weeks: Array<{ week: number; value: number }>;
 }
 
 export function Contributors() {
@@ -733,13 +731,11 @@ export function Contributors() {
     const metaByLogin = new Map(meta.data?.map((m) => [m.login.toLowerCase(), m]) ?? []);
     const out: ContributorCard[] = [];
     const totalWeeks = xAxisWindow ? (prOnly ? fullAxis : fullAxisWeeks) : (prOnly ? visibleAxis : visibleWeeks);
-    const chartBuckets = xAxisWindow ? fullAxis : visibleAxis;
 
     for (const [login, weeksByNumber] of (prOnly ? dailyByLoginMap : byLogin)) {
       let commits = 0;
       let additions = 0;
       let deletions = 0;
-      const weeks: Array<{ week: number; value: number }> = [];
 
       // Totals are summed over the visible window too, so the figures on a card
       // always describe the chart beside them — which is what makes brushing
@@ -749,11 +745,6 @@ export function Contributors() {
         commits += Number(row?.commits ?? 0);
         additions += Number(row?.additions ?? 0);
         deletions += Number(row?.deletions ?? 0);
-        if (!daily) weeks.push({ week, value: metricValue(row, metric) });
-      }
-      if (daily) {
-        const days = dailyByLoginMap.get(login.toLowerCase());
-        for (const day of chartBuckets) weeks.push({ week: day, value: metricValue(days?.get(day), metric) });
       }
 
       out.push({
@@ -764,7 +755,6 @@ export function Contributors() {
         additions,
         deletions,
         net: additions - deletions,
-        weeks,
       });
     }
 
@@ -773,7 +763,7 @@ export function Contributors() {
        when the metric is actually nothing: net is signed, and a contributor who
        removed more than they added is not an absence. */
     return out.filter((c) => c[metric] !== 0).sort((a, b) => b[metric] - a[metric]);
-  }, [byLogin, meta.data, visibleWeeks, fullAxisWeeks, fullAxis, xAxisWindow, metric, daily, dailyByLoginMap, visibleAxis, prOnly]);
+  }, [byLogin, meta.data, visibleWeeks, fullAxisWeeks, fullAxis, xAxisWindow, metric, dailyByLoginMap, visibleAxis, prOnly]);
 
   /**
    * Keep the legend selection to series that still exist.
@@ -821,39 +811,6 @@ export function Contributors() {
     [],
   );
 
-  /**
-   * login -> stacked-by-repository series, built once for every card rather than
-   * per card. Keyed lowercase to match the merged identities.
-   */
-  const cardStacks = useMemo(() => {
-    if (cardSplit !== "repository") return null;
-    const stackWeeks = xAxisWindow ? fullAxis : visibleAxis;
-    const rowsByLogin = new Map<string, typeof cardRepoWeekly.data>();
-    for (const row of (daily ? dailyCardRepo.data : cardRepoWeekly.data) ?? []) {
-      const key = row.login.toLowerCase();
-      const list = rowsByLogin.get(key);
-      if (list) list.push(row);
-      else rowsByLogin.set(key, [row]);
-    }
-    const out = new Map<string, ReturnType<typeof buildStacks>>();
-    for (const [login, rows] of rowsByLogin) {
-      out.set(
-        login,
-        buildStacks({
-          rows: rows ?? [],
-          weeks: stackWeeks,
-          weekOf: (r) => r.week,
-          keyOf: (r) => String(r.repo_id),
-          labelOf: (r) => r.full_name.split("/").pop() ?? r.full_name,
-          valueOf: (r) => metricValue(r, metric),
-          rankBy: signedMetric ? Math.abs : undefined,
-          maxSeries,
-        }),
-      );
-    }
-    return out;
-  }, [cardSplit, daily, cardRepoWeekly.data, dailyCardRepo.data, visibleAxis, fullAxis, xAxisWindow, metric, signedMetric, maxSeries]);
-
   const cardAxisWindow = useMemo(() => {
     if (!xAxisWindow || !settledRange) return xAxisWindow;
     const start = orgChart.data[settledRange.startIndex].week;
@@ -863,6 +820,73 @@ export function Contributors() {
       toMs: Math.min(bucketNextStart(end, granularity) * 1000 - 1, xAxisWindow.toMs),
     };
   }, [xAxisWindow, orgChart.data, settledRange, granularity]);
+
+  /**
+   * The buckets the cards actually draw, and where their running totals start.
+   *
+   * With an all-time calculation the query covers every day since the first
+   * commit, but a card only shows the window. Materialising, stacking and rolling
+   * up years of rows only to slice them off again was most of the cards' cost on a
+   * long daily history, so only the buckets that survive the slice are built, and
+   * everything earlier is carried in as a starting total. `cut` is the first kept
+   * bucket, null when nothing comes before it.
+   *
+   * Kept by the same test `sliceAxisRows` applies after the roll-up, so a month or
+   * quarter straddling the window's start keeps all of its weeks.
+   */
+  const cardBuckets = useMemo(() => {
+    const all = xAxisWindow ? fullAxis : visibleAxis;
+    if (!cardAxisWindow) return { buckets: all, cut: null, all };
+    const keep = (w: number) => {
+      const start = bucketStart(w, granularity);
+      return start * 1000 <= cardAxisWindow.toMs && bucketNextStart(start, granularity) * 1000 > cardAxisWindow.fromMs;
+    };
+    const first = all.findIndex(keep);
+    if (first === -1) return { buckets: [], cut: null, all };
+    let last = first;
+    while (last + 1 < all.length && keep(all[last + 1])) last++;
+    return { buckets: all.slice(first, last + 1), cut: first > 0 ? all[first] : null, all };
+  }, [xAxisWindow, fullAxis, visibleAxis, cardAxisWindow, granularity]);
+
+  /** The cards that are drawn at all: the rest have totals and a table row, not a chart. */
+  const shownCards = useMemo(() => cards.slice(0, limit), [cards, limit]);
+
+  /**
+   * login -> stacked-by-repository series for the cards on the page, keyed
+   * lowercase to match the merged identities. Contributors past the "Show more"
+   * limit are skipped: on a large organisation that is hundreds of people whose
+   * stacks would be built and never drawn.
+   */
+  const cardStacks = useMemo(() => {
+    if (cardSplit !== "repository") return null;
+    const wanted = new Set(shownCards.map((c) => c.login.toLowerCase()));
+    const rowsByLogin = new Map<string, LoginRepoWeekRow[]>();
+    for (const row of (daily ? dailyCardRepo.data : cardRepoWeekly.data) ?? []) {
+      const key = row.login.toLowerCase();
+      if (!wanted.has(key)) continue;
+      const list = rowsByLogin.get(key);
+      if (list) list.push(row);
+      else rowsByLogin.set(key, [row]);
+    }
+    const out = new Map<string, ReturnType<typeof buildStacks>>();
+    for (const [login, rows] of rowsByLogin) {
+      out.set(
+        login,
+        buildStacks({
+          rows,
+          weeks: cardBuckets.buckets,
+          weekOf: (r) => r.week,
+          keyOf: (r) => String(r.repo_id),
+          labelOf: (r) => r.full_name.split("/").pop() ?? r.full_name,
+          valueOf: (r) => metricValue(r, metric),
+          rankBy: signedMetric ? Math.abs : undefined,
+          maxSeries,
+          baselineBefore: cumulative && cardBuckets.cut != null ? cardBuckets.cut : undefined,
+        }),
+      );
+    }
+    return out;
+  }, [cardSplit, shownCards, daily, cardRepoWeekly.data, dailyCardRepo.data, cardBuckets, metric, signedMetric, maxSeries, cumulative]);
 
   /**
    * Every visible card's chart, plus the bounds that fit all of them.
@@ -876,23 +900,45 @@ export function Contributors() {
    * that starts at zero draws a week that deleted 5,000 lines as nothing at all.
    */
   const cardCharts = useMemo(() => {
-    const visible = cards.slice(0, limit);
-    const charts = visible.map((c) =>
-      buildCardChart(
-        c,
-        cardStacks?.get(c.login.toLowerCase()) ?? null,
-        metric,
+    const { buckets, cut, all } = cardBuckets;
+    const plainSeries = [{ key: "value", label: metric, slot: 0 }];
+    const charts = shownCards.map((c) => {
+      const stack = cardStacks?.get(c.login.toLowerCase());
+      if (stack) {
+        return buildCardChart(
+          stack.series.map((sr) => ({ key: sr.key, label: sr.label, slot: sr.slot })),
+          stack.data,
+          stack.baseline,
+          true,
+          granularity,
+          cumulative,
+          cardAxisWindow,
+        );
+      }
+      const rows = daily ? dailyByLoginMap.get(c.login.toLowerCase()) : byLogin.get(c.login);
+      let before = 0;
+      if (cumulative && cut != null) {
+        for (const w of all) {
+          if (w >= cut) break;
+          before += metricValue(rows?.get(w), metric);
+        }
+      }
+      return buildCardChart(
+        plainSeries,
+        buckets.map((week) => ({ week, value: metricValue(rows?.get(week), metric) })),
+        { value: before },
+        false,
         granularity,
         cumulative,
         cardAxisWindow,
-      ),
-    );
+      );
+    });
 
     return {
-      byLogin: new Map(visible.map((c, i) => [c.login, charts[i]])),
+      byLogin: new Map(shownCards.map((c, i) => [c.login, charts[i]])),
       ...chartBounds(charts, stackMode !== "overlaid"),
     };
-  }, [cards, limit, cardStacks, metric, granularity, cumulative, stackMode, cardAxisWindow]);
+  }, [shownCards, cardStacks, cardBuckets, daily, dailyByLoginMap, byLogin, metric, granularity, cumulative, stackMode, cardAxisWindow]);
 
   /**
    * Whether anything behind the filter button is off its default. Marks the
@@ -1078,8 +1124,8 @@ export function Contributors() {
 
   /** One object for every card, so an unchanged view is not a changed prop. */
   const cardView = useMemo(
-    () => ({ shape, stepped, stackMode, valueMode, granularity, yFit: yAxis === "fit" && !sharedScale, hideOther }),
-    [shape, stepped, stackMode, valueMode, granularity, yAxis, sharedScale, hideOther],
+    () => ({ shape, stepped, cumulative, stackMode, valueMode, granularity, yFit: yAxis === "fit" && !sharedScale, hideOther }),
+    [shape, stepped, cumulative, stackMode, valueMode, granularity, yAxis, sharedScale, hideOther],
   );
   const loading =
     totals.isFetching || perLogin.isFetching || (daily && (dailyTotals.isFetching || dailyByLogin.isFetching));
@@ -1330,7 +1376,7 @@ export function Contributors() {
 
             <CardControlsContext.Provider value={cardControls}>
               <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-                {cards.slice(0, limit).map((c, i) => (
+                {shownCards.map((c, i) => (
                   <ContributorCardView
                     key={c.login}
                     card={c}
@@ -1462,6 +1508,8 @@ const ContributorCardView = memo(function ContributorCardView({
   view: {
     shape: TimelineShape;
     stepped: boolean;
+    /** Running totals thin by their level, per-period values by their peaks. */
+    cumulative: boolean;
     stackMode: StackMode;
     valueMode: ValueMode;
     granularity: Granularity;
@@ -1551,6 +1599,7 @@ const ContributorCardView = memo(function ContributorCardView({
           yMax={yMax}
           yMin={yMin}
           height={72}
+          downsample={view.cumulative ? "level" : "peak"}
         />
       ) : (
         <TimelineArea
@@ -1567,6 +1616,7 @@ const ContributorCardView = memo(function ContributorCardView({
           yMin={yMin}
           yFit={view.yFit}
           hideOther={view.hideOther}
+          downsample={view.cumulative ? "level" : "peak"}
         />
       ),
     [chart, view, metric, yMax, yMin],
@@ -1617,7 +1667,9 @@ const ContributorCardView = memo(function ContributorCardView({
         {menu}
       </div>
 
-      {graph}
+      {/* Only the chart waits: the name and totals above it are cheap, and showing
+          them straight away keeps the page's layout and ranking readable at once. */}
+      <WhenVisible height={view.shape === "bar" && !chart.split ? 72 : 96}>{graph}</WhenVisible>
 
       {expanded ? (
         <Modal
