@@ -27,6 +27,12 @@ export interface StackResult {
   series: StackSeries[];
   /** How many entities were folded into "Other". */
   foldedCount: number;
+  /**
+   * Per series key, the sum of every row before `baselineBefore`. Empty without
+   * it. A cumulative chart starts from these instead of materialising history it
+   * does not show.
+   */
+  baseline: Record<string, number>;
 }
 
 export const OTHER_KEY = "__other__";
@@ -48,6 +54,11 @@ export interface StackInput<T> {
    * the most, and ranking by the signed total would fold it into "Other".
    */
   rankBy?: (total: number) => number;
+  /**
+   * Rows before this bucket still count towards ranking, and are summed into
+   * `baseline` rather than emitted. Lets `weeks` cover only the window on screen.
+   */
+  baselineBefore?: number;
 }
 
 export function buildStacks<T>({
@@ -59,6 +70,7 @@ export function buildStacks<T>({
   valueOf,
   maxSeries = 8,
   rankBy = (total) => total,
+  baselineBefore,
 }: StackInput<T>): StackResult {
   const totals = new Map<string, { label: string; total: number }>();
   // key -> week -> value
@@ -117,5 +129,16 @@ export function buildStacks<T>({
     return row;
   });
 
-  return { data, series, foldedCount: folded.length };
+  const baseline: Record<string, number> = {};
+  if (baselineBefore != null) {
+    const before = (key: string) => {
+      let sum = 0;
+      for (const [week, value] of byKey.get(key) ?? []) if (week < baselineBefore) sum += value;
+      return sum;
+    };
+    for (const s of top) baseline[s.key] = before(s.key);
+    if (folded.length > 0) baseline[OTHER_KEY] = folded.reduce((a, f) => a + before(f.key), 0);
+  }
+
+  return { data, series, foldedCount: folded.length, baseline };
 }

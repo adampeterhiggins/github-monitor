@@ -760,6 +760,70 @@ T(
   sum(await q.contributorRepoWeeklyAll(db, IDS, 0, W2 + 1, ["claude"])) === 17,
 );
 
+/* ── Windowed card charts ─────────────────────────────────────────────────── */
+
+// The contributor cards build only the buckets they show and carry earlier
+// history in as a starting total. That must draw exactly what building all of
+// history, accumulating, and slicing used to.
+{
+  const { buildStacks } = stacks;
+  const { rollUp, toCumulative, sliceAxisRows, bucketStart, bucketNextStart, downsampleRows } = series;
+  const DAY = 86_400;
+  const start = Date.UTC(2025, 0, 1) / 1000;
+  const weeks = Array.from({ length: 120 }, (_, i) => start + i * 7 * DAY);
+  const rows = [];
+  for (const [i, w] of weeks.entries()) {
+    rows.push({ w, k: "r1", v: (i % 5) + 1 });
+    if (i % 3 === 0) rows.push({ w, k: "r2", v: 2 });
+    if (i % 7 === 0) rows.push({ w, k: "r3", v: 1 });
+  }
+  const spec = { weekOf: (r) => r.w, keyOf: (r) => r.k, labelOf: (r) => r.k, valueOf: (r) => r.v, maxSeries: 2 };
+  const fromMs = Date.UTC(2025, 6, 15);
+  const toMs = Date.UTC(2026, 1, 10);
+
+  for (const granularity of ["week", "month", "quarter"]) {
+    const full = buildStacks({ rows, weeks, ...spec });
+    const keys = full.series.map((x) => x.key);
+    const expected = sliceAxisRows(toCumulative(rollUp(full.data, keys, granularity), keys), fromMs, toMs, granularity);
+
+    const keep = (w) => {
+      const b = bucketStart(w, granularity);
+      return b * 1000 <= toMs && bucketNextStart(b, granularity) * 1000 > fromMs;
+    };
+    const first = weeks.findIndex(keep);
+    let last = first;
+    while (last + 1 < weeks.length && keep(weeks[last + 1])) last++;
+    const windowed = buildStacks({ rows, weeks: weeks.slice(first, last + 1), ...spec, baselineBefore: weeks[first] });
+    const got = sliceAxisRows(
+      toCumulative(rollUp(windowed.data, keys, granularity), keys, windowed.baseline),
+      fromMs,
+      toMs,
+      granularity,
+    );
+    T(
+      `windowed cumulative stacks match full history sliced (${granularity})`,
+      JSON.stringify(got) === JSON.stringify(expected) &&
+        JSON.stringify(windowed.series) === JSON.stringify(full.series),
+      `${JSON.stringify(got.slice(0, 2))} vs ${JSON.stringify(expected.slice(0, 2))}`,
+    );
+  }
+
+  // Thinning keeps real rows: the last of each stretch for running totals,
+  // the busiest for per-period values.
+  const daily = Array.from({ length: 1000 }, (_, i) => ({ week: i, a: i === 437 ? 50 : 1, b: 0 }));
+  const peaks = downsampleRows(daily, ["a", "b"], 100, "peak");
+  T("peak thinning fits the width", peaks.length <= 100, `len=${peaks.length}`);
+  T("peak thinning keeps the spike", peaks.some((r) => r.week === 437 && r.a === 50));
+  T("thinned rows are the original rows", peaks.every((r) => daily[r.week] === r));
+  const levels = downsampleRows(toCumulative(daily, ["a"]), ["a"], 100, "level");
+  T(
+    "level thinning starts and ends on the real totals",
+    levels[0].week === 0 && levels[levels.length - 1].week === 999 && levels[levels.length - 1].a === 1049,
+    `last=${JSON.stringify(levels[levels.length - 1])}`,
+  );
+  T("short series are left alone", downsampleRows(daily.slice(0, 50), ["a"], 100, "peak").length === 50);
+}
+
 /* ── Stacked breakdowns ───────────────────────────────────────────────────── */
 
 // The palette has eight categorical slots assigned in fixed order and never
