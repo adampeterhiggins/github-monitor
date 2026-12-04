@@ -1,18 +1,12 @@
 import {
-  Area,
   AreaChart,
-  Bar,
   BarChart,
   Brush,
   CartesianGrid,
   Cell,
-  Line,
   LineChart,
-  Pie,
   PieChart,
   ReferenceLine,
-  ResponsiveContainer,
-  Scatter,
   ScatterChart,
   Tooltip,
   Treemap,
@@ -20,14 +14,14 @@ import {
   YAxis,
   ZAxis,
 } from "recharts";
-import { useId, useLayoutEffect, useMemo, useState, type FocusEvent, type MouseEvent } from "react";
+import { useLayoutEffect, useMemo, useState, type FocusEvent, type MouseEvent } from "react";
 import { useVizPalette } from "../lib/viz/useVizPalette";
 import { sequentialStep, seriesColorCycled, OTHER_COLOR, type VizPalette } from "../lib/viz/palette";
 import { formatShort, formatDate, weekTickFormatter } from "../lib/agg/weeks";
 import { downsampleRows, toShares } from "../lib/agg/series";
 import { fitAxis } from "../lib/viz/axis";
 import { compact, full, useChartHeight } from "./ui";
-import { BarGrowOrigin, MOTION_AREA, MOTION_LINE } from "./chartMotion";
+import { Area, Bar, ChartFrame, Line, Pie, Scatter } from "./chartMotion";
 
 /**
  * The height a chart was authored at, unless something above it — an expanded
@@ -59,16 +53,6 @@ function useElementWidth(el: HTMLElement | null): number | null {
     return () => observer.disconnect();
   }, [el]);
   return width;
-}
-
-/** Whether the system asks for less motion; charts then draw without animating. */
-function prefersReducedMotion(): boolean {
-  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
-}
-
-/** A `useId` usable in a class name or an SVG id. */
-function useCssId(): string {
-  return `c${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
 }
 
 /** How a chart may thin its rows to fit its width. See `downsampleRows`. */
@@ -231,7 +215,7 @@ export function WeeklyColumns({
   if (data.length === 0) return <NoData height={h} />;
 
   return (
-    <ResponsiveContainer width="100%" height={h}>
+    <ChartFrame width="100%" height={h}>
       <BarChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }} barCategoryGap={geom.gap}>
         <CartesianGrid {...gridProps(palette)} />
         <XAxis
@@ -278,7 +262,7 @@ export function WeeklyColumns({
           />
         ) : null}
       </BarChart>
-    </ResponsiveContainer>
+    </ChartFrame>
   );
 }
 
@@ -377,8 +361,6 @@ export function TimelineArea({
 }) {
   const palette = useVizPalette();
   const h = useHeight(height);
-  const motion = animate && !prefersReducedMotion();
-  const chartId = useCssId();
   const stacked = stackMode === "stacked";
   const normalised = values === "share";
   /* Shares are computed rather than left to `stackOffset="expand"` (see toShares),
@@ -542,11 +524,8 @@ export function TimelineArea({
   ) : null;
 
   return (
-    <div
-      ref={setFrame}
-      className={motion ? (shape === "bar" ? `chart-grow ${chartId}` : "chart-reveal") : undefined}
-    >
-      <ResponsiveContainer width="100%" height={h}>
+    <div ref={setFrame}>
+      <ChartFrame width="100%" height={h} animate={animate}>
         {shape === "bar" ? (
           <BarChart
             data={plotted}
@@ -564,11 +543,8 @@ export function TimelineArea({
                 fillOpacity={dim(s.key)}
                 maxBarSize={BAR_MAX}
                 radius={!stacked || i === drawn.length - 1 ? geom.radius : [0, 0, 0, 0]}
-                // Animated by the browser, not by Recharts: see chartMotion.tsx.
-                isAnimationActive={false}
               />
             ))}
-            {motion ? <BarGrowOrigin scope={chartId} /> : null}
             {brush}
           </BarChart>
         ) : shape === "line" ? (
@@ -581,7 +557,6 @@ export function TimelineArea({
             {drawn.map((s) => (
               <Line
                 key={s.key}
-                id={`${chartId}-${s.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`}
                 type={stepped ? "stepAfter" : "monotone"}
                 dataKey={s.key}
                 stroke={s.color}
@@ -591,8 +566,6 @@ export function TimelineArea({
                 strokeLinejoin="round"
                 dot={false}
                 activeDot={{ r: 4, strokeWidth: 2, stroke: palette.surface }}
-                isAnimationActive={false}
-                shape={motion ? MOTION_LINE : undefined}
               />
             ))}
             {brush}
@@ -607,7 +580,6 @@ export function TimelineArea({
             {drawn.map((s) => (
               <Area
                 key={s.key}
-                id={`${chartId}-${s.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`}
                 type={stepped ? "stepAfter" : "monotone"}
                 dataKey={s.key}
                 stackId={stacked ? "stack" : undefined}
@@ -618,14 +590,12 @@ export function TimelineArea({
                 fillOpacity={(stacked ? 0.75 : 0.12) * dim(s.key)}
                 dot={false}
                 activeDot={{ r: 4, strokeWidth: 2, stroke: palette.surface }}
-                isAnimationActive={false}
-                shape={motion ? MOTION_AREA : undefined}
               />
             ))}
             {brush}
           </AreaChart>
         )}
-      </ResponsiveContainer>
+      </ChartFrame>
 
       {drawn.length >= 2 ? (
         <div className="mt-2">
@@ -743,8 +713,6 @@ export function Sparkline({
   // Small multiples all carry the same single series, so the all-pairs series cap
   // does not bite here — every card is slot 1.
   const color = palette.series[colorIndex] ?? palette.series[0];
-  const motion = !prefersReducedMotion();
-  const chartId = useCssId();
   const [frame, setFrame] = useState<HTMLDivElement | null>(null);
   const width = useElementWidth(downsample ? frame : null);
   // The right-hand axis and margins take about 40px.
@@ -762,8 +730,8 @@ export function Sparkline({
   if (downsample && width == null) return <div ref={setFrame} style={{ height: h }} />;
 
   return (
-    <div ref={setFrame} className={motion ? `chart-grow ${chartId}` : undefined}>
-      <ResponsiveContainer width="100%" height={h}>
+    <div ref={setFrame}>
+      <ChartFrame width="100%" height={h}>
         <BarChart
           data={plotted}
           margin={{ top: 4, right: 4, bottom: 0, left: 0 }}
@@ -811,11 +779,9 @@ export function Sparkline({
             /* A week with activity must paint at least a pixel, or low-but-nonzero
                weeks vanish and read the same as silence. */
             minPointSize={1}
-            isAnimationActive={false}
           />
-          {motion ? <BarGrowOrigin scope={chartId} /> : null}
         </BarChart>
-      </ResponsiveContainer>
+      </ChartFrame>
     </div>
   );
 }
@@ -847,7 +813,7 @@ export function DivergingWeekly({
 
   return (
     <div>
-      <ResponsiveContainer width="100%" height={h}>
+      <ChartFrame width="100%" height={h}>
         <BarChart data={shaped} margin={{ top: 8, right: 8, bottom: 0, left: 0 }} barCategoryGap={geom.gap} stackOffset="sign">
           <CartesianGrid {...gridProps(palette)} />
           <XAxis
@@ -888,7 +854,7 @@ export function DivergingWeekly({
             radius={geom.radius[0] ? [0, 0, geom.radius[0], geom.radius[1]] : [0, 0, 0, 0]}
           />
         </BarChart>
-      </ResponsiveContainer>
+      </ChartFrame>
       <div className="mt-2">
         <Legend shape="rect" items={[{ label: "Additions", color: pos }, { label: "Deletions", color: neg }]} />
       </div>
@@ -924,7 +890,7 @@ export function DailyLines({
 
   return (
     <div>
-      <ResponsiveContainer width="100%" height={h}>
+      <ChartFrame width="100%" height={h}>
         <LineChart data={data} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
           <CartesianGrid {...gridProps(palette)} />
           <XAxis
@@ -968,7 +934,7 @@ export function DailyLines({
             />
           ))}
         </LineChart>
-      </ResponsiveContainer>
+      </ChartFrame>
       {colored.length >= 2 ? (
         <div className="mt-2">
           <Legend items={colored.map((s) => ({ label: s.label, color: s.color }))} />
@@ -997,7 +963,7 @@ export function DailyArea({
 
   return (
     <div>
-      <ResponsiveContainer width="100%" height={h}>
+      <ChartFrame width="100%" height={h}>
         <AreaChart data={data} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
           <CartesianGrid {...gridProps(palette)} />
           <XAxis
@@ -1039,7 +1005,7 @@ export function DailyArea({
             />
           ))}
         </AreaChart>
-      </ResponsiveContainer>
+      </ChartFrame>
       {colored.length >= 2 ? (
         <div className="mt-2">
           <Legend items={colored.map((s) => ({ label: s.label, color: s.color }))} />
@@ -1079,7 +1045,7 @@ export function RankedBars({
   if (data.length === 0) return <NoData height={h} />;
 
   return (
-    <ResponsiveContainer width="100%" height={h}>
+    <ChartFrame width="100%" height={h}>
       <BarChart
         data={data}
         layout="vertical"
@@ -1125,7 +1091,7 @@ export function RankedBars({
           }}
         />
       </BarChart>
-    </ResponsiveContainer>
+    </ChartFrame>
   );
 }
 
@@ -1168,7 +1134,7 @@ export function DonutChart({
   return (
     <div className="flex flex-wrap items-center gap-6" style={{ minHeight: h }}>
       <div className="relative shrink-0" style={{ width: size, height: size }}>
-        <ResponsiveContainer width="100%" height="100%">
+        <ChartFrame width="100%" height="100%">
           <PieChart>
             <Tooltip
               content={({ active, payload }) => {
@@ -1197,7 +1163,6 @@ export function DonutChart({
               endAngle={-270}
               stroke={palette.surface}
               strokeWidth={2}
-              isAnimationActive={data.length <= 24}
               onClick={(entry) => { onSelect?.(entry.payload as PartDatum); }}
             >
               {data.map((d) => (
@@ -1205,7 +1170,7 @@ export function DonutChart({
               ))}
             </Pie>
           </PieChart>
-        </ResponsiveContainer>
+        </ChartFrame>
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
           <span className="text-[20px] font-semibold tabular text-ink">{compact(total)}</span>
           <span className="text-[11px] text-ink-muted">{totalLabel}</span>
@@ -1258,7 +1223,7 @@ export function TreemapChart({
   if (data.length === 0 || total <= 0) return <NoData height={h} />;
   const byKey = new Map(data.map((d) => [d.key, d]));
   return (
-    <ResponsiveContainer width="100%" height={h}>
+    <ChartFrame width="100%" height={h}>
       <Treemap
         // Plain rows keyed by `id`: React would strip a `key` prop from the cell content.
         data={data.map((d) => ({ id: d.key, name: d.name, value: d.value }))}
@@ -1312,7 +1277,7 @@ export function TreemapChart({
           }}
         />
       </Treemap>
-    </ResponsiveContainer>
+    </ChartFrame>
   );
 }
 
@@ -1464,7 +1429,7 @@ export function GroupedColumns({
 
   return (
     <div>
-      <ResponsiveContainer width="100%" height={h}>
+      <ChartFrame width="100%" height={h}>
         {/* barGap 2 is the surface gap that separates touching bars. */}
         <BarChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }} barGap={2}>
           <CartesianGrid {...gridProps(palette)} />
@@ -1491,7 +1456,7 @@ export function GroupedColumns({
             <Bar key={s.key} dataKey={s.key} fill={s.color} maxBarSize={BAR_MAX} radius={BAR_RADIUS} />
           ))}
         </BarChart>
-      </ResponsiveContainer>
+      </ChartFrame>
       {colored.length >= 2 ? (
         <div className="mt-2">
           <Legend shape="rect" items={colored.map((s) => ({ label: s.label, color: s.color }))} />
@@ -1863,7 +1828,7 @@ export function StackedDailyArea({
 
   return (
     <div>
-      <ResponsiveContainer width="100%" height={h}>
+      <ChartFrame width="100%" height={h}>
         <AreaChart data={plotted} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
           <CartesianGrid {...gridProps(palette)} />
           <XAxis
@@ -1924,7 +1889,7 @@ export function StackedDailyArea({
             />
           ))}
         </AreaChart>
-      </ResponsiveContainer>
+      </ChartFrame>
       <div className="mt-2">
         <Legend items={colored.map((s) => ({ label: s.label, color: s.color }))} />
       </div>
@@ -1957,7 +1922,7 @@ export function MergeScatter({
   if (points.length === 0) return <NoData height={h} />;
 
   return (
-    <ResponsiveContainer width="100%" height={h}>
+    <ChartFrame width="100%" height={h}>
       <ScatterChart margin={{ top: 8, right: 12, bottom: 8, left: 0 }}>
         <CartesianGrid {...gridProps(palette)} />
         <XAxis
@@ -2010,7 +1975,7 @@ export function MergeScatter({
         />
         <Scatter data={points} fill={color} fillOpacity={0.7} />
       </ScatterChart>
-    </ResponsiveContainer>
+    </ChartFrame>
   );
 }
 

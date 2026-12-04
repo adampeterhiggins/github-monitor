@@ -1,5 +1,5 @@
 /**
- * Chart motion the browser runs natively, in place of Recharts' JavaScript tweens.
+ * Chart motion, in one place: every chart in the app animates through this file.
  *
  * Recharts animates by re-rendering every series on every frame. Its entrance only
  * sweeps a clip rectangle across the plot, but each frame still rebuilds each
@@ -7,84 +7,205 @@
  * rebuilds them too. With a few hundred series on screen that is hundreds of
  * thousands of points per frame, and the animation drops to a handful of frames.
  *
- * Here React draws each path once, at its final position, and the animation is
- * handed to the browser:
+ * Here React draws each mark once, at its final position, and the browser runs the
+ * animation. Charts use this file's drop-in replacements for Recharts' pieces, so
+ * none of them has to know how:
  *
- * - Areas and lines enter with the same left-to-right sweep, as a CSS clip-path
- *   animation on each series (`.chart-reveal` in index.css).
- * - When their data changes, each path morphs from where it was to where it is
- *   going with an SVG `<animate>` on its `d`, which the browser interpolates. That
- *   needs both paths to have the same commands; when they do not (a different
- *   number of points, say) the path moves straight to its new shape.
- * - Bars grow from the zero line, one CSS transform per series rather than one
- *   animation per bar (`.chart-grow`), since a stacked daily chart can have tens of
- *   thousands of them.
+ * - `ChartFrame` in place of `ResponsiveContainer`. It marks the chart for the
+ *   entrances in index.css (`.chart-motion`), and draws it still when asked to or
+ *   when the system asks for less motion.
+ * - `Area`, `Line`, `Bar`, `Pie` and `Scatter` in place of Recharts' own, with the
+ *   same props. Each turns Recharts' animation off and draws through the shapes
+ *   below.
  *
+ * | mark        | entrance (CSS)                       | data change                  |
+ * |-------------|--------------------------------------|------------------------------|
+ * | area, line  | left-to-right sweep                  | path morph (SVG `<animate>`) |
+ * | bar         | grows from the zero line, per series | per-bar morph, within budget |
+ * | scatter     | left-to-right sweep                  | moves straight there         |
+ * | pie         | clockwise sweep from twelve o'clock  | moves straight there         |
+ *
+ * A morph needs the old and new paths to have the same commands; when they do not
+ * (a different number of points, say) the mark moves straight to its new shape.
  * Timings and easing match Recharts' defaults, so this looks as it did.
+ *
+ * `npm run check` fails if a chart imports these pieces from Recharts directly.
  */
-import { useLayoutEffect, useRef, useState, type SVGProps } from "react";
-import { usePlotArea, useYAxisScale } from "recharts";
+import {
+  Children,
+  cloneElement,
+  createContext,
+  isValidElement,
+  useContext,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactElement,
+  type ReactNode,
+  type SVGProps,
+} from "react";
+import {
+  Area as RechartsArea,
+  Bar as RechartsBar,
+  Line as RechartsLine,
+  Pie as RechartsPie,
+  ResponsiveContainer,
+  Scatter as RechartsScatter,
+  usePlotArea,
+  useXAxisScale,
+  useYAxisScale,
+  type ResponsiveContainerProps,
+} from "recharts";
 import { area, curveLinear, curveMonotoneX, curveStepAfter, line, type CurveFactory } from "d3-shape";
 
 /** Recharts' `ease`, as an SVG spline. */
 const EASE = "0.25 0.1 0.25 1";
-const MOTION_MS = 1500;
+/** Recharts' default durations. */
+const CURVE_MS = 1500;
+const BAR_MS = 400;
+/**
+ * Bars in one chart above which a data change moves them straight to their new
+ * size rather than morphing them. Each morphing bar is a component with its own
+ * SVG animation, and a stacked daily chart can have tens of thousands of bars.
+ * Above it, bars are drawn by Recharts as usual.
+ */
+const BAR_MORPH_LIMIT = 1500;
 
-type Point = { x?: number | null; y?: number | null };
+/* ── The frame ──────────────────────────────────────────────────────────────── */
 
-const defined = (p: Point) => p != null && Number.isFinite(p.x) && Number.isFinite(p.y);
-
-function curveFor(type: unknown): CurveFactory {
-  if (type === "stepAfter") return curveStepAfter;
-  if (type === "monotone") return curveMonotoneX;
-  return curveLinear;
+interface Motion {
+  /** False when the chart asked to be drawn still, or the system asks for less motion. */
+  on: boolean;
+  /** A class on the frame, for styles scoped to this chart. */
+  scope: string;
+  /** Whether the chart has few enough bars for each to morph. */
+  morphBars: boolean;
 }
+
+const MotionContext = createContext<Motion>({ on: false, scope: "", morphBars: false });
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+}
+
+/** A `useId` usable in a class name or an SVG id. */
+function useCssId(): string {
+  return `c${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+}
+
+type ChartElement = ReactElement<{ data?: unknown[]; children?: ReactNode }>;
+
+/**
+ * How many `Bar` series `chart` holds, and how many bars they draw at most: one
+ * per row each. Read from the chart element itself, so the first render knows.
+ */
+function barsIn(chart: ChartElement): { series: number; bars: number } {
+  const series = Children.toArray(chart.props.children).filter((c) => isValidElement(c) && c.type === Bar).length;
+  return { series, bars: series * (chart.props.data?.length ?? 0) };
+}
+
+/**
+ * `ResponsiveContainer`, plus motion: the frame every chart is drawn in.
+ *
+ * `animate={false}` draws the chart still. Everything else is passed through to
+ * `ResponsiveContainer` unchanged.
+ */
+export function ChartFrame({
+  animate = true,
+  className,
+  children,
+  ...rest
+}: Omit<ResponsiveContainerProps, "children"> & { animate?: boolean; children: ChartElement }) {
+  const scope = useCssId();
+  const on = animate && !prefersReducedMotion();
+  const { series, bars } = barsIn(children);
+  const morphBars = on && bars <= BAR_MORPH_LIMIT;
+  const motion = useMemo<Motion>(() => ({ on, scope, morphBars }), [on, scope, morphBars]);
+  const classes = [className, on ? `chart-motion ${scope}` : null].filter(Boolean).join(" ");
+  // One grow origin per chart, however many series it has: each is a stylesheet,
+  // and every stylesheet the page adds restyles it.
+  const chart =
+    on && series > 0
+      ? cloneElement(children, undefined, children.props.children, <BarGrowOrigin key="chart-motion-origin" scope={scope} />)
+      : children;
+  return (
+    <MotionContext.Provider value={motion}>
+      <ResponsiveContainer {...rest} className={classes || undefined}>
+        {chart}
+      </ResponsiveContainer>
+    </MotionContext.Provider>
+  );
+}
+
+/* ── Morphing paths ─────────────────────────────────────────────────────────── */
 
 /** A path's commands with its numbers left out. Two paths can morph when these match. */
 function commands(d: string): string {
   return d.replace(/[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi, "#").replace(/[\s,]+/g, "");
 }
 
+/** What a mark is drawing: `to`, and while it morphs there, where from and since when. */
+interface Drawn {
+  to: string;
+  from: string | null;
+  /** `performance.now()` when the morph began. */
+  start: number;
+}
+
 /**
- * The path each mounted series is showing, so its next one can morph from it.
+ * What each mounted mark is drawing, so its next path can morph from it.
  *
- * Kept outside the component because Recharts remounts a series' shape whenever
+ * Kept outside the component because Recharts remounts a mark's shape whenever
  * its data changes (it keys its animation wrapper by a fresh id, even with
  * animation off), which takes component state with it. The replacement reads the
- * old path while rendering, before the old one's cleanup removes it, so an entry
- * lives exactly as long as its series is on screen.
+ * entry while rendering, before the old one's cleanup removes it, so an entry
+ * lives exactly as long as its mark is on screen.
+ *
+ * Recharts can also remount a shape a second time for the same data, once the
+ * axes have measured themselves. The entry carries the morph in flight so that
+ * remount carries on with it rather than cutting it off.
  */
-const lastPaths = new Map<string, string>();
+const drawn = new Map<string, Drawn>();
 
-function morphFrom(key: string | undefined, d: string): string | null {
-  const before = key == null ? undefined : lastPaths.get(key);
-  return before != null && before !== d && commands(before) === commands(d) ? before : null;
+function nextDrawn(key: string, d: string, durationMs: number): Drawn {
+  const before = drawn.get(key);
+  const now = performance.now();
+  if (before == null) return { to: d, from: null, start: now };
+  if (before.to === d) {
+    const inFlight = before.from != null && now - before.start < durationMs;
+    return inFlight ? before : { to: d, from: null, start: now };
+  }
+  return { to: d, from: commands(before.to) === commands(d) ? before.to : null, start: now };
 }
 
 /** A `<path>` that morphs to each new `d`, from the last one drawn under `motionKey`. */
 function MorphPath({
   d,
   motionKey,
+  durationMs,
   ...rest
-}: Omit<SVGProps<SVGPathElement>, "d"> & { d: string; motionKey?: string }) {
+}: Omit<SVGProps<SVGPathElement>, "d"> & { d: string; motionKey: string; durationMs: number }) {
   // Adjusted during render rather than in an effect, so the frame that shows the
   // new `d` already carries the animation towards it.
-  const [motion, setMotion] = useState(() => ({ to: d, from: morphFrom(motionKey, d), run: 0 }));
-  if (motion.to !== d) setMotion({ to: d, from: morphFrom(motionKey, d), run: motion.run + 1 });
+  const [motion, setMotion] = useState(() => ({ ...nextDrawn(motionKey, d, durationMs), run: 0 }));
+  if (motion.to !== d) setMotion({ ...nextDrawn(motionKey, d, durationMs), run: motion.run + 1 });
+
+  useLayoutEffect(() => {
+    drawn.set(motionKey, { to: motion.to, from: motion.from, start: motion.start });
+    return () => {
+      drawn.delete(motionKey);
+    };
+  }, [motion.to, motion.from, motion.start, motionKey]);
 
   const animate = useRef<SVGAnimateElement>(null);
   useLayoutEffect(() => {
-    if (motionKey == null) return;
-    lastPaths.set(motionKey, motion.to);
-    return () => {
-      lastPaths.delete(motionKey);
-    };
-  }, [motion.to, motionKey]);
-
-  useLayoutEffect(() => {
     const el = animate.current;
     if (!el) return;
-    el.beginElement();
+    // From when the morph began, which is earlier if this mark was remounted mid-way.
+    el.beginElementAt(-(performance.now() - motion.start) / 1000);
     // Drop the finished animation, so a chart at rest carries no extra elements.
     const done = () => setMotion((m) => (m.run === motion.run ? { ...m, from: null } : m));
     el.addEventListener("endEvent", done);
@@ -100,7 +221,7 @@ function MorphPath({
           attributeName="d"
           from={motion.from}
           to={motion.to}
-          dur={`${MOTION_MS}ms`}
+          dur={`${durationMs}ms`}
           begin="indefinite"
           calcMode="spline"
           keyTimes="0;1"
@@ -112,13 +233,28 @@ function MorphPath({
   );
 }
 
+/* ── Areas and lines ────────────────────────────────────────────────────────── */
+
+type Point = { x?: number | null; y?: number | null };
+
+const defined = (p: Point) => p != null && Number.isFinite(p.x) && Number.isFinite(p.y);
+
+function curveFor(type: unknown): CurveFactory {
+  if (type === "stepAfter") return curveStepAfter;
+  if (type === "monotone") return curveMonotoneX;
+  return curveLinear;
+}
+
+const linePath = (points: Point[], type: unknown) =>
+  line<Point>().defined(defined).x((p) => p.x!).y((p) => p.y!).curve(curveFor(type))(points);
+
 /**
- * The props Recharts hands a custom area or line shape that this file reads.
- * Everything else it passes (event handlers, the animation flags it no longer
- * drives) is ignored.
+ * The props Recharts hands an area or line shape that are read here. Everything
+ * else it passes (event handlers, the animation flags it no longer drives) is
+ * ignored.
  */
 interface CurveShapeProps {
-  /** The series' id, stable while the chart is mounted: what a morph is keyed by. */
+  /** The series' id, stable while it is mounted: what a morph is keyed by. */
   id?: string;
   points?: Point[];
   baseLine?: number | Point[];
@@ -132,12 +268,8 @@ interface CurveShapeProps {
   fillOpacity?: number | string;
 }
 
-const linePath = (points: Point[], type: unknown) =>
-  line<Point>().defined(defined).x((p) => p.x!).y((p) => p.y!).curve(curveFor(type))(points);
-
-/** `shape` for a Recharts `<Area>`: the fill and its top edge, as Recharts draws them. */
-export function MotionArea(props: CurveShapeProps) {
-  const { id, points = [], baseLine, type, stroke, strokeWidth, strokeOpacity, strokeLinecap, strokeLinejoin, fill, fillOpacity } = props;
+function AreaShape(props: CurveShapeProps) {
+  const { id = "", points = [], baseLine, type, stroke, strokeWidth, strokeOpacity, strokeLinecap, strokeLinejoin, fill, fillOpacity } = props;
   if (points.length < 2) return null;
   const curve = curveFor(type);
 
@@ -165,7 +297,8 @@ export function MotionArea(props: CurveShapeProps) {
       {fillD ? (
         <MorphPath
           className="recharts-curve recharts-area-area"
-          motionKey={id == null ? undefined : `${id}:fill`}
+          motionKey={`${id}:fill`}
+          durationMs={CURVE_MS}
           d={fillD}
           fill={fill}
           fillOpacity={fillOpacity}
@@ -175,7 +308,8 @@ export function MotionArea(props: CurveShapeProps) {
       {lineD ? (
         <MorphPath
           className="recharts-curve recharts-area-curve"
-          motionKey={id == null ? undefined : `${id}:line`}
+          motionKey={`${id}:line`}
+          durationMs={CURVE_MS}
           d={lineD}
           fill="none"
           stroke={stroke}
@@ -189,16 +323,16 @@ export function MotionArea(props: CurveShapeProps) {
   );
 }
 
-/** `shape` for a Recharts `<Line>`. */
-export function MotionLine(props: CurveShapeProps) {
-  const { id, points = [], type, stroke, strokeWidth, strokeOpacity, strokeLinecap, strokeLinejoin } = props;
+function LineShape(props: CurveShapeProps) {
+  const { id = "", points = [], type, stroke, strokeWidth, strokeOpacity, strokeLinecap, strokeLinejoin } = props;
   if (points.length < 2) return null;
   const d = linePath(points, type);
   if (!d) return null;
   return (
     <MorphPath
       className="recharts-curve recharts-line-curve"
-      motionKey={id == null ? undefined : `${id}:line`}
+      motionKey={`${id}:line`}
+      durationMs={CURVE_MS}
       d={d}
       fill="none"
       stroke={stroke}
@@ -211,23 +345,131 @@ export function MotionLine(props: CurveShapeProps) {
 }
 
 /** Elements Recharts clones with each series' shape props. */
-export const MOTION_AREA = <MotionArea />;
-export const MOTION_LINE = <MotionLine />;
+const AREA_SHAPE = <AreaShape />;
+const LINE_SHAPE = <LineShape />;
+
+/** Recharts' `Area`, animated by the browser. */
+export function Area(props: ComponentProps<typeof RechartsArea>) {
+  const motion = useContext(MotionContext);
+  const id = useCssId();
+  return <RechartsArea id={id} {...props} isAnimationActive={false} shape={motion.on ? AREA_SHAPE : props.shape} />;
+}
+
+/** Recharts' `Line`, animated by the browser. */
+export function Line(props: ComponentProps<typeof RechartsLine>) {
+  const motion = useContext(MotionContext);
+  const id = useCssId();
+  return <RechartsLine id={id} {...props} isAnimationActive={false} shape={motion.on ? LINE_SHAPE : props.shape} />;
+}
+
+/* ── Bars ───────────────────────────────────────────────────────────────────── */
+
+const r2 = (n: number) => Math.round(n * 100) / 100;
 
 /**
- * Where bars grow from: the zero line, in the chart's own pixels. Placed inside a
- * bar chart, it writes that origin for the `.chart-grow` animation, scoped to the
- * chart by `scope`, a class on its wrapper. Scaling each series about zero grows a
- * whole stack together, and negative bars downwards, as Recharts' did.
+ * A bar with rounded corners as one fixed sequence of commands, so any two bars
+ * can morph into each other.
+ *
+ * Corners are quadratic curves rather than arcs: arcs carry flags, and a path
+ * cannot morph across a flag. Radii are given as Recharts takes them (top-left,
+ * top-right, bottom-right, bottom-left, for a bar of positive width and height)
+ * and flip with the bar, as Recharts' do, so the data end stays rounded.
  */
-export function BarGrowOrigin({ scope }: { scope: string }) {
-  const scale = useYAxisScale();
+function barPath(x: number, y: number, width: number, height: number, radius: unknown): string {
+  const r = Array.isArray(radius) ? radius.map((v) => Number(v) || 0) : Array(4).fill(Number(radius) || 0);
+  let [tl, tr, br, bl] = [r[0] ?? 0, r[1] ?? 0, r[2] ?? 0, r[3] ?? 0];
+  if (height < 0) [tl, tr, br, bl] = [bl, br, tr, tl];
+  if (width < 0) [tl, tr, br, bl] = [tr, tl, bl, br];
+  const top = Math.min(y, y + height);
+  const bottom = Math.max(y, y + height);
+  const left = Math.min(x, x + width);
+  const right = Math.max(x, x + width);
+  const max = Math.min((right - left) / 2, (bottom - top) / 2);
+  const [a, b, c, e] = [tl, tr, br, bl].map((v) => Math.max(0, Math.min(v, max)));
+  return (
+    `M${r2(left)},${r2(top + a)}Q${r2(left)},${r2(top)},${r2(left + a)},${r2(top)}` +
+    `L${r2(right - b)},${r2(top)}Q${r2(right)},${r2(top)},${r2(right)},${r2(top + b)}` +
+    `L${r2(right)},${r2(bottom - c)}Q${r2(right)},${r2(bottom)},${r2(right - c)},${r2(bottom)}` +
+    `L${r2(left + e)},${r2(bottom)}Q${r2(left)},${r2(bottom)},${r2(left)},${r2(bottom - e)}Z`
+  );
+}
+
+interface BarShapeProps {
+  /** The series' id, set by `Bar`; with `index`, what a morph is keyed by. */
+  motionId?: string;
+  index?: number;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  radius?: unknown;
+  fill?: string;
+  fillOpacity?: number | string;
+  stroke?: string;
+  cursor?: string;
+}
+
+function BarShape(props: BarShapeProps) {
+  const { motionId = "", index = 0, x = 0, y = 0, width = 0, height = 0, radius, fill, fillOpacity, stroke, cursor } = props;
+  if (!Number.isFinite(x + y + width + height) || width === 0 || height === 0) return null;
+  const d = barPath(x, y, width, height, radius);
+  return (
+    <MorphPath
+      className="recharts-rectangle"
+      motionKey={`${motionId}:${index}`}
+      durationMs={BAR_MS}
+      d={d}
+      fill={fill}
+      fillOpacity={fillOpacity}
+      stroke={stroke}
+      cursor={cursor}
+    />
+  );
+}
+
+/**
+ * Where a chart's bars grow from: the zero line, in the chart's own pixels.
+ * Scaling each series about zero grows a whole stack together, and negative bars
+ * the other way, as Recharts' did. Columns grow up; bars on a vertical layout grow
+ * across. When zero is off the axis, bars grow from the edge nearest it.
+ */
+function BarGrowOrigin({ scope }: { scope: string }) {
+  const yScale = useYAxisScale();
+  const xScale = useXAxisScale();
   const plot = usePlotArea();
-  if (!scale || !plot) return null;
-  // Zero is off the axis when the domain does not reach it; grow from the edge
-  // nearest to it instead.
-  const zero = scale(0);
-  const bottom = plot.y + plot.height;
-  const origin = zero == null || !Number.isFinite(zero) ? bottom : Math.min(Math.max(zero, plot.y), bottom);
-  return <style>{`.${scope} .recharts-bar-rectangles{transform-origin:0 ${Math.round(origin)}px}`}</style>;
+  if (!plot) return null;
+  const clamp = (v: number, lo: number, hi: number) => Math.round(Math.min(Math.max(v, lo), hi));
+  // Only the value axis has a zero: the category axis maps 0 to nothing.
+  const y0 = yScale?.(0);
+  const x0 = xScale?.(0);
+  let css: string | null = null;
+  if (y0 != null && Number.isFinite(y0)) {
+    css = `transform-origin:0 ${clamp(y0, plot.y, plot.y + plot.height)}px`;
+  } else if (x0 != null && Number.isFinite(x0)) {
+    css = `transform-origin:${clamp(x0, plot.x, plot.x + plot.width)}px 0;animation-name:chart-grow-x`;
+  }
+  if (css == null) return null;
+  return <style>{`.${scope} .recharts-bar-rectangles{${css}}`}</style>;
+}
+
+/** Recharts' `Bar`, animated by the browser. */
+export function Bar(props: ComponentProps<typeof RechartsBar>) {
+  const motion = useContext(MotionContext);
+  const id = useCssId();
+  const shape = useMemo(() => <BarShape motionId={id} />, [id]);
+  // Over budget, bars keep Recharts' own shape: they would not morph anyway, and
+  // it draws a large chart faster than a custom one.
+  return <RechartsBar {...props} isAnimationActive={false} shape={motion.morphBars ? shape : props.shape} />;
+}
+
+/* ── Pie and scatter ────────────────────────────────────────────────────────── */
+
+/** Recharts' `Pie`; its entrance is a CSS sweep on the frame. */
+export function Pie(props: ComponentProps<typeof RechartsPie>) {
+  return <RechartsPie {...props} isAnimationActive={false} />;
+}
+
+/** Recharts' `Scatter`; its entrance is a CSS sweep on the frame. */
+export function Scatter(props: ComponentProps<typeof RechartsScatter>) {
+  return <RechartsScatter {...props} isAnimationActive={false} />;
 }
