@@ -240,6 +240,11 @@ input[type="range"].slider::-moz-range-thumb {
   transform-box: view-box;
   animation: chart-grow-y 0.4s ease both;
 }
+/* A dense bar series drawn as one stepped area (see Bar) grows as bars do. */
+.chart-motion .recharts-area.chart-dense-bars {
+  transform-box: view-box;
+  animation: chart-grow-y 0.4s ease both;
+}
 
 /* Pies sweep in clockwise from twelve o'clock, as a conic mask. */
 @property --chart-sweep {
@@ -265,6 +270,7 @@ input[type="range"].slider::-moz-range-thumb {
   .chart-motion .recharts-line,
   .chart-motion .recharts-scatter,
   .chart-motion .recharts-bar-rectangles,
+  .chart-motion .recharts-area.chart-dense-bars,
   .chart-motion .recharts-surface:has(.recharts-pie) {
     animation: none;
   }
