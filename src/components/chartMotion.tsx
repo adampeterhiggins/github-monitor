@@ -25,6 +25,12 @@
  * | scatter     | left-to-right sweep                  | moves straight there         |
  * | pie         | clockwise sweep from twelve o'clock  | moves straight there         |
  *
+ * A bar chart too dense to draw bar by bar (bars at most a few pixels wide,
+ * touching, more than can morph) is drawn a series at a time instead: each
+ * series is one path with its bars' outline, which grows and morphs as bars do.
+ * A daily chart split by repository would otherwise be tens of thousands of
+ * elements. See `isDense`.
+ *
  * A morph needs the old and new paths to have the same commands; when they do not
  * (a different number of points, say) the mark moves straight to its new shape.
  * Timings and easing match Recharts' defaults, so this looks as it did.
@@ -50,6 +56,8 @@ import {
 import {
   Area as RechartsArea,
   Bar as RechartsBar,
+  BarChart,
+  ComposedChart,
   Line as RechartsLine,
   Pie as RechartsPie,
   ResponsiveContainer,
@@ -96,7 +104,12 @@ function useCssId(): string {
   return `c${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
 }
 
-type ChartElement = ReactElement<{ data?: unknown[]; children?: ReactNode }>;
+type ChartElement = ReactElement<{
+  data?: unknown[];
+  layout?: "horizontal" | "vertical";
+  barCategoryGap?: number | string;
+  children?: ReactNode;
+}>;
 
 /**
  * How many `Bar` series `chart` holds, and how many bars they draw at most: one
@@ -108,6 +121,69 @@ function barsIn(chart: ChartElement): { series: number; bars: number } {
 }
 
 /**
+ * Widest a bar can be, in pixels, for its chart to be drawn a series at a time.
+ * Up to here a series' outline is indistinguishable from its bars', hovering
+ * included.
+ */
+const DENSE_BAR_PX = 4;
+
+type BarElement = ReactElement<ComponentProps<typeof RechartsBar>>;
+
+/**
+ * Whether `chart` is a bar chart dense enough to draw a series at a time, at
+ * `width` pixels wide: too many bars to morph, every one touching its
+ * neighbours (no gap between categories, at most `DENSE_BAR_PX` wide) with
+ * square corners, stacked into one column per row.
+ */
+function isDense(chart: ChartElement, width: number | null): boolean {
+  if (chart.type !== BarChart || width == null) return false;
+  if ((chart.props.layout ?? "horizontal") !== "horizontal") return false;
+  const gap = chart.props.barCategoryGap;
+  if (gap !== 0 && gap !== "0%") return false;
+  const rows = chart.props.data?.length ?? 0;
+  const bars = Children.toArray(chart.props.children).filter(
+    (c): c is BarElement => isValidElement(c) && c.type === Bar,
+  );
+  if (bars.length * rows <= BAR_MORPH_LIMIT || width / rows > DENSE_BAR_PX) return false;
+  const stacks = new Set(bars.map((b) => b.props.stackId));
+  return (
+    (bars.length === 1 || (stacks.size === 1 && !stacks.has(undefined))) &&
+    bars.every((b) => isSquare(b.props.radius) && Children.count(b.props.children) === 0)
+  );
+}
+
+const isSquare = (radius: unknown) =>
+  radius == null || (Array.isArray(radius) ? radius.every((r) => !Number(r)) : !Number(radius));
+
+/**
+ * `chart`, a dense bar chart, with each series drawn as one path: the same chart
+ * as a `ComposedChart`, whose series can be areas, with every `Bar` swapped for
+ * a `DenseBars`. One empty `Bar` stays, so the x axis keeps the bars' bands.
+ */
+function denseChart(chart: ChartElement): ChartElement {
+  let stackId: ComponentProps<typeof RechartsBar>["stackId"];
+  const children = Children.map(chart.props.children, (c) => {
+    if (!isValidElement(c) || c.type !== Bar) return c;
+    const bar = c as BarElement;
+    stackId = bar.props.stackId;
+    return <DenseBars key={bar.key} {...bar.props} />;
+  });
+  return (
+    <ComposedChart {...chart.props}>
+      {children}
+      <RechartsBar
+        key="chart-motion-bands"
+        dataKey={() => null}
+        stackId={stackId}
+        legendType="none"
+        tooltipType="none"
+        isAnimationActive={false}
+      />
+    </ComposedChart>
+  );
+}
+
+/**
  * `ResponsiveContainer`, plus motion: the frame every chart is drawn in.
  *
  * `animate={false}` draws the chart still. Everything else is passed through to
@@ -116,6 +192,8 @@ function barsIn(chart: ChartElement): { series: number; bars: number } {
 export function ChartFrame({
   animate = true,
   className,
+  id,
+  onResize,
   children,
   ...rest
 }: Omit<ResponsiveContainerProps, "children"> & { animate?: boolean; children: ChartElement }) {
@@ -125,15 +203,37 @@ export function ChartFrame({
   const morphBars = on && bars <= BAR_MORPH_LIMIT;
   const motion = useMemo<Motion>(() => ({ on, scope, morphBars }), [on, scope, morphBars]);
   const classes = [className, on ? `chart-motion ${scope}` : null].filter(Boolean).join(" ");
+
+  // A bar chart with too many bars to morph may be dense enough to draw a series
+  // at a time, depending on its width. Measured here, before the container's
+  // first measurement draws the chart, so a dense chart is never drawn bar by bar.
+  const mayBeDense = children.type === BarChart && bars > BAR_MORPH_LIMIT;
+  const domId = id == null ? scope : String(id);
+  const [width, setWidth] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (!mayBeDense) return;
+    const w = document.getElementById(domId)?.getBoundingClientRect().width;
+    if (w) setWidth(Math.round(w));
+  }, [mayBeDense, domId]);
+  if (mayBeDense && width == null) return <div id={domId} style={{ width: rest.width, height: rest.height }} />;
+
+  let chart = isDense(children, width) ? denseChart(children) : children;
   // One grow origin per chart, however many series it has: each is a stylesheet,
   // and every stylesheet the page adds restyles it.
-  const chart =
-    on && series > 0
-      ? cloneElement(children, undefined, children.props.children, <BarGrowOrigin key="chart-motion-origin" scope={scope} />)
-      : children;
+  if (on && series > 0) {
+    chart = cloneElement(chart, undefined, chart.props.children, <BarGrowOrigin key="chart-motion-origin" scope={scope} />);
+  }
   return (
     <MotionContext.Provider value={motion}>
-      <ResponsiveContainer {...rest} className={classes || undefined}>
+      <ResponsiveContainer
+        {...rest}
+        id={domId}
+        className={classes || undefined}
+        onResize={(w, h) => {
+          if (mayBeDense) setWidth(Math.round(w));
+          onResize?.(w, h);
+        }}
+      >
         {chart}
       </ResponsiveContainer>
     </MotionContext.Provider>
@@ -449,7 +549,7 @@ function BarGrowOrigin({ scope }: { scope: string }) {
     css = `transform-origin:${clamp(x0, plot.x, plot.x + plot.width)}px 0;animation-name:chart-grow-x`;
   }
   if (css == null) return null;
-  return <style>{`.${scope} .recharts-bar-rectangles{${css}}`}</style>;
+  return <style>{`.${scope} .recharts-bar-rectangles,.${scope} .chart-dense-bars{${css}}`}</style>;
 }
 
 /** Recharts' `Bar`, animated by the browser. */
@@ -460,6 +560,77 @@ export function Bar(props: ComponentProps<typeof RechartsBar>) {
   // Over budget, bars keep Recharts' own shape: they would not morph anyway, and
   // it draws a large chart faster than a custom one.
   return <RechartsBar {...props} isAnimationActive={false} shape={motion.morphBars ? shape : props.shape} />;
+}
+
+/**
+ * One series of a dense bar chart, as one path: the outline of its bars, which
+ * touch, so it is their tops joined by their sides and closed along their bases.
+ * Drawn from the points of a stacked `Area`, centred in the bars' bands.
+ */
+function DenseBarShape({
+  id = "",
+  points = [],
+  baseLine,
+  fill,
+  fillOpacity,
+  still,
+}: {
+  id?: string;
+  points?: Array<Point & { value?: unknown }>;
+  baseLine?: number | Point[];
+  fill?: string;
+  fillOpacity?: number | string;
+  still?: boolean;
+}) {
+  if (points.length === 0) return null;
+  const half = points.length > 1 ? Math.abs((points[1].x ?? 0) - (points[0].x ?? 0)) / 2 : 0;
+  let lastBase = typeof baseLine === "number" ? baseLine : 0;
+  const top: string[] = [];
+  const bottom: string[] = [];
+  points.forEach((p, i) => {
+    const b = Array.isArray(baseLine) ? baseLine[i]?.y : baseLine;
+    const base = b != null && Number.isFinite(b) ? b : lastBase;
+    lastBase = base;
+    // A row with nothing in this series is no bar. An area point still has a height
+    // there under a "sign" stack, where zero joins the positive side.
+    const empty = Array.isArray(p.value) && p.value[0] === p.value[1];
+    const y = !empty && p.y != null && Number.isFinite(p.y) ? p.y : base;
+    const x = p.x ?? 0;
+    top.push(`${r2(x - half)},${r2(y)}`, `${r2(x + half)},${r2(y)}`);
+    bottom.push(`${r2(x - half)},${r2(base)}`, `${r2(x + half)},${r2(base)}`);
+  });
+  const d = `M${top.join("L")}L${bottom.reverse().join("L")}Z`;
+  const paint = { className: "recharts-curve recharts-area-area", fill, fillOpacity, stroke: "none" };
+  if (still) return <path d={d} {...paint} />;
+  return <MorphPath motionKey={`${id}:bars`} durationMs={BAR_MS} d={d} {...paint} />;
+}
+
+/** A `Bar` of a dense bar chart, drawn as one path. See `denseChart`. */
+function DenseBars(props: ComponentProps<typeof RechartsBar>) {
+  const motion = useContext(MotionContext);
+  const id = useCssId();
+  const shape = useMemo(() => <DenseBarShape still={!motion.on} />, [motion.on]);
+  return (
+    <RechartsArea
+      id={id}
+      className="chart-dense-bars"
+      type="linear"
+      dataKey={props.dataKey!}
+      stackId={props.stackId}
+      name={props.name == null ? undefined : String(props.name)}
+      hide={props.hide}
+      xAxisId={props.xAxisId}
+      yAxisId={props.yAxisId}
+      fill={props.fill}
+      fillOpacity={props.fillOpacity ?? 1}
+      stroke="none"
+      dot={false}
+      activeDot={false}
+      legendType="rect"
+      isAnimationActive={false}
+      shape={shape}
+    />
+  );
 }
 
 /* ── Pie and scatter ────────────────────────────────────────────────────────── */
