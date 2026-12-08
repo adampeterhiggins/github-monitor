@@ -680,11 +680,14 @@ export async function contributorWeeklyByRepo(
    Additions and deletions come back as zero. */
 
 /**
- * Selected repositories whose daily commits predate the current format,
- * including logs without co-authors or PR associations. Repositories that have never been read are
- * absent — their first sync walks the whole branch.
+ * Selected repositories whose daily commits need a backfill: logs that predate
+ * the current format (no co-authors or PR associations), and repositories with
+ * weekly commits whose daily log has never been read. The second group is not
+ * picked up by a later sync on its own: the bulk sync skips archived and
+ * inactive repositories, so without this their commits are silently missing
+ * from the daily and PR-only views.
  */
-export async function legacyCommitLogRepoIds(
+export async function commitLogBackfillRepoIds(
   db: Database,
   repoIds: readonly number[],
 ): Promise<number[]> {
@@ -693,7 +696,11 @@ export async function legacyCommitLogRepoIds(
   const format = p.add(COMMIT_LOG_FORMAT);
   const ids = p.in(repoIds);
   const rows = await db.select<Array<{ repo_id: number }>>(
-    `SELECT repo_id FROM commit_log_state WHERE format < ${format} AND repo_id IN ${ids}`,
+    `SELECT repo_id FROM commit_log_state WHERE format < ${format} AND repo_id IN ${ids}
+     UNION
+     SELECT DISTINCT cw.repo_id FROM contributor_weeks cw
+      WHERE cw.repo_id IN ${ids} AND cw.commits > 0
+        AND NOT EXISTS (SELECT 1 FROM commit_log_state s WHERE s.repo_id = cw.repo_id)`,
     p.values,
   );
   return rows.map((row) => Number(row.repo_id));
