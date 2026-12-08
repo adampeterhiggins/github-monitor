@@ -1,4 +1,4 @@
-import { DAY_SECONDS, WEEK_SECONDS } from "./weeks";
+import { DAY_SECONDS, WEEK_SECONDS, weekStart } from "./weeks";
 
 /**
  * Reshaping a weekly series for the timeline views: rolling weeks up into larger
@@ -21,7 +21,10 @@ export type WideRow = Record<string, number>;
 
 /** Bucket start (Unix seconds, UTC) that a week belongs to. */
 export function bucketStart(week: number, granularity: Granularity): number {
-  if (granularity === "week" || granularity === "day") return week;
+  if (granularity === "day") return week;
+  // A no-op on week-starts, but a daily row (PR-only counts are read per day)
+  // has to land in the week that contains it.
+  if (granularity === "week") return weekStart(week * 1000);
   const d = new Date(week * 1000);
   const month = d.getUTCMonth();
   const startMonth = granularity === "quarter" ? Math.floor(month / 3) * 3 : month;
@@ -55,7 +58,7 @@ export function sliceAxisRows(
 }
 
 /**
- * Roll weekly rows up into larger buckets.
+ * Roll weekly (or daily) rows up into larger buckets.
  *
  * A week is assigned to the bucket its *start* falls in, so a week spanning a
  * month boundary counts once rather than being split — GitHub's weekly totals
@@ -63,7 +66,9 @@ export function sliceAxisRows(
  * than a slight edge effect.
  */
 export function rollUp(rows: WideRow[], seriesKeys: string[], granularity: Granularity): WideRow[] {
-  if (granularity === "week" || granularity === "day" || rows.length === 0) return rows;
+  if (granularity === "day" || rows.length === 0) return rows;
+  // Already weekly: nothing to merge. Daily rows still need folding into weeks.
+  if (granularity === "week" && rows.every((r) => r.week === weekStart(r.week * 1000))) return rows;
 
   const buckets = new Map<number, WideRow>();
   for (const row of rows) {
