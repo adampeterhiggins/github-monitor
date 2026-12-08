@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useApp } from "../lib/state/app";
-import { legacyCommitLogRepoIds } from "../lib/db/queries";
+import { commitLogBackfillRepoIds } from "../lib/db/queries";
 import { beginSync, cancelSync, finishSync, runSync } from "../lib/ingest/sync";
 import { Button, Callout, full } from "./ui";
 
@@ -22,7 +22,7 @@ export function CommitBackfillNotice({ repoIds }: { repoIds: readonly number[] }
   const needed = useQuery({
     queryKey: ["commit-backfill", repoIds.join(",")],
     enabled: db != null && repoIds.length > 0,
-    queryFn: () => legacyCommitLogRepoIds(db!, repoIds),
+    queryFn: () => commitLogBackfillRepoIds(db!, repoIds),
   });
 
   const ids = needed.data ?? [];
@@ -71,7 +71,7 @@ export function CommitBackfillNotice({ repoIds }: { repoIds: readonly number[] }
     <div className="mb-3">
       <Callout tone="warning">
         <p>
-          {subject} need refreshing to include PR associations. Backfill reads the whole
+          {subject} are missing or need refreshing to include PR associations. Backfill reads the whole
           default-branch history, including co-authors, so PR commits can be filtered.
         </p>
         <div className="mt-2 flex flex-wrap items-center gap-2">

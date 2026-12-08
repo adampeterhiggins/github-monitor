@@ -1887,7 +1887,7 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
   T("one commit credits each account on its own row",
     rows.filter((r) => r.sha === "a4").map((r) => r.login).sort().join(",") === "adampeterhiggins,claude");
   T("a full fetch marks the daily log current",
-    (await q.legacyCommitLogRepoIds(db, [1, 2])).length === 0 &&
+    (await q.commitLogBackfillRepoIds(db, [1, 2])).length === 0 &&
       (await q.completeCommitLogRepoIds(db, [1, 2])).length === 2);
 
   // An incremental fetch overlaps the last one by design, and restates who is credited.
@@ -1900,7 +1900,7 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
   sqlite.exec("UPDATE commit_log_state SET format = 1 WHERE repo_id = 1");
   await writers.writeCommitHistory(db, 1, [kept("a4", ["adampeterhiggins"], D + 2 * DAY + 60)], false);
   T("an incremental fetch leaves a legacy log marked for backfill",
-    (await q.legacyCommitLogRepoIds(db, [1])).join(",") === "1");
+    (await q.commitLogBackfillRepoIds(db, [1])).join(",") === "1");
 
   const totals = await q.commitDailyTotals(db, IDS, D, D + 6 * DAY);
   // a4 lost claude in the incremental rewrite above, so day 2 is adam alone.
@@ -1940,11 +1940,11 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
     sqlite.prepare("SELECT is_pr FROM commit_log WHERE sha = 'a2'").get().is_pr === 0);
   sqlite.exec("UPDATE commit_log_state SET format = 2 WHERE repo_id = 1");
   T("co-author format without PR associations still needs backfill",
-    (await q.legacyCommitLogRepoIds(db, [1, 2])).join(",") === "1");
+    (await q.commitLogBackfillRepoIds(db, [1, 2])).join(",") === "1");
   await writers.writeCommitHistory(db, 1, [kept("a3", ["claude", "cursoragent"], D + DAY, { pr: false })], false);
   T("incremental sync refreshes the association for every co-author",
     sum(await q.commitDailyTotals(db, IDS, D, D + 6 * DAY, null, true)) === 0 &&
-    (await q.legacyCommitLogRepoIds(db, [1])).join(",") === "1");
+    (await q.commitLogBackfillRepoIds(db, [1])).join(",") === "1");
 
   // A full fetch restates the window, so a commit rebased away must go.
   await writers.writeCommitHistory(db, 1, [kept("a1", ["claude"], D + 3600)].filter(Boolean), true);
@@ -1952,7 +1952,17 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
     sqlite.prepare("SELECT count(*) n FROM commit_log WHERE repo_id = 1").get().n === 1 &&
       sqlite.prepare("SELECT count(*) n FROM commit_log WHERE repo_id = 2").get().n === 1);
   T("a full fetch is what a backfill is offering to finish",
-    (await q.legacyCommitLogRepoIds(db, [1, 2])).length === 0);
+    (await q.commitLogBackfillRepoIds(db, [1, 2])).length === 0);
+
+  // An archived repository is skipped by the bulk sync, so a daily log that was
+  // never read stays missing unless the backfill offers it.
+  sqlite.exec(`INSERT INTO contributor_weeks (repo_id,login,week,commits,additions,deletions) VALUES
+    (2,'claude',${D},4,0,0),(3,'claude',${D},6,0,0),(4,'claude',${D},0,0,0)`);
+  T("a repository with weekly commits but no daily log needs a backfill",
+    (await q.commitLogBackfillRepoIds(db, [1, 2, 3, 4])).join(",") === "3");
+  T("the backfill only offers selected repositories",
+    (await q.commitLogBackfillRepoIds(db, [1, 2])).length === 0);
+  sqlite.exec("DELETE FROM contributor_weeks WHERE repo_id IN (2, 3, 4)");
 
   const { axisDaysFor } = weeksLib;
   const days = axisDaysFor(D, D + 6 * DAY, [D + 2 * DAY], (D + 4 * DAY + 100) * 1000);
