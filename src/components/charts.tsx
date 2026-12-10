@@ -293,6 +293,7 @@ export function TimelineArea({
   stackMode = "stacked",
   values = "total",
   valueLabel,
+  unit = "count",
   labelOf,
   activeKeys,
   onToggleKey,
@@ -343,6 +344,12 @@ export function TimelineArea({
    */
   values?: "total" | "share";
   valueLabel: string;
+  /**
+   * What a value is. `rate` is a fractional count (an average per period);
+   * `percent` is already in percent and is never summed in the tooltip heading,
+   * because adding up growth rates means nothing.
+   */
+  unit?: "count" | "rate" | "percent";
   /** Formats the x value for the tooltip heading. */
   labelOf: (week: number) => string;
   /** Empty means every series is shown. */
@@ -359,6 +366,8 @@ export function TimelineArea({
   /** Shared lower bound, for a metric that goes below zero. Ignored without yMax. */
   yMin?: number;
 }) {
+  const formatValue = (n: number) =>
+    unit === "percent" ? `${n > 0 ? "+" : ""}${full(Math.round(n))}%` : unit === "rate" ? (Math.round(n * 10) / 10).toLocaleString() : full(n);
   const palette = useVizPalette();
   const h = useHeight(height);
   const stacked = stackMode === "stacked";
@@ -443,10 +452,10 @@ export function TimelineArea({
       <YAxis
         {...axisProps(palette)}
         width={48}
-        tickFormatter={normalised ? share : compact}
+        tickFormatter={normalised ? share : unit === "percent" ? (v: number) => `${compact(v)}%` : compact}
         // Quarter ticks are decimals; the default integer-only axis would leave a
-        // share chart with nothing between 0% and 100%.
-        allowDecimals={normalised || fit != null}
+        // share chart with nothing between 0% and 100%. Rates are fractional too.
+        allowDecimals={normalised || fit != null || unit === "rate"}
         ticks={
           fit
             ? fit.ticks
@@ -485,12 +494,12 @@ export function TimelineArea({
             <TooltipShell
               palette={palette}
               heading={`${labelOf(Number(row.week))}${
-                everyRow.length > 1 ? ` · ${full(total)} ${valueLabel}` : ""
+                everyRow.length > 1 && unit !== "percent" ? ` · ${formatValue(total)} ${valueLabel}` : ""
               }`}
               rows={[
                 ...capped.map((r) => ({
-                  label: normalised ? `${r.label} · ${full(r.raw)}` : r.label,
-                  value: normalised ? share(churn === 0 ? 0 : r.raw / churn) : full(r.raw),
+                  label: normalised ? `${r.label} · ${formatValue(r.raw)}` : r.label,
+                  value: normalised ? share(churn === 0 ? 0 : r.raw / churn) : formatValue(r.raw),
                   color: r.color,
                 })),
                 ...(rows.length > capped.length

@@ -1977,6 +1977,24 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
   sqlite.exec("DELETE FROM commit_log");
 }
 
+/* ── Rate-of-change readings ─────────────────────────────────────────────── */
+{
+  const rows = [0, 4, 8, 0, 2, 6].map((v, i) => ({ week: i, a: v, b: 10 - v }));
+  const vals = (out, k) => out.map((r) => r[k]).join(",");
+  const rate = series.toRollingRate(rows, ["a", "b"], 2);
+  T("a trend averages the trailing window", vals(rate, "a") === "0,2,6,4,1,4", vals(rate, "a"));
+  T("a trend is worked out per series", vals(rate, "b") === "5,8,4,6,9,6", vals(rate, "b"));
+  T("a window of one is the period itself", vals(series.toRollingRate(rows, ["a"], 1), "a") === "0,4,8,0,2,6");
+  const change = series.toRateChange(rows, ["a"], 2);
+  T("change is the trend now minus one window earlier, zero before a full window",
+    vals(change, "a") === "0,0,6,2,-5,0", vals(change, "a"));
+  const growth = series.toGrowth(rows, ["a", "b"]);
+  T("growth is percent on the previous period, and zero from nothing",
+    vals(growth, "a") === "0,0,100,-100,0,200", vals(growth, "a"));
+  T("growth from a negative period keeps its direction",
+    series.toGrowth([{ week: 0, n: -10 }, { week: 1, n: -5 }], ["n"])[1].n === 50);
+}
+
 /* ── Commit history, against a fake GitHub ────────────────────────────────── */
 
 {
