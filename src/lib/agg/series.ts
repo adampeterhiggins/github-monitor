@@ -296,3 +296,53 @@ export function bucketWeeks(granularity: Granularity): number {
 }
 
 export { WEEK_SECONDS };
+
+/**
+ * The trailing mean of each series over `window` buckets: how fast it is going,
+ * with the week-to-week noise smoothed out. Rows must be one per bucket with no
+ * gaps, which `rollUp` and the dense axes feeding it guarantee. The first
+ * `window - 1` rows average over what history there is, so they read low.
+ */
+export function toRollingRate(rows: WideRow[], seriesKeys: string[], window: number): WideRow[] {
+  const n = Math.max(1, Math.floor(window));
+  const sums: Record<string, number> = {};
+  for (const k of seriesKeys) sums[k] = 0;
+  return rows.map((row, i) => {
+    const out: WideRow = { week: row.week };
+    for (const k of seriesKeys) {
+      sums[k] += row[k] ?? 0;
+      if (i >= n) sums[k] -= rows[i - n][k] ?? 0;
+      out[k] = sums[k] / n;
+    }
+    return out;
+  });
+}
+
+/**
+ * How much the rolling rate moved over one window: positive when speeding up,
+ * negative when slowing down. Zero until a full window of history exists.
+ */
+export function toRateChange(rows: WideRow[], seriesKeys: string[], window: number): WideRow[] {
+  const n = Math.max(1, Math.floor(window));
+  const rate = toRollingRate(rows, seriesKeys, n);
+  return rate.map((row, i) => {
+    const out: WideRow = { week: row.week };
+    for (const k of seriesKeys) out[k] = i >= n ? row[k] - rate[i - n][k] : 0;
+    return out;
+  });
+}
+
+/**
+ * Percent change on the previous bucket. Undefined growth (from zero) reads as
+ * zero, which is one of the ways this view misleads.
+ */
+export function toGrowth(rows: WideRow[], seriesKeys: string[]): WideRow[] {
+  return rows.map((row, i) => {
+    const out: WideRow = { week: row.week };
+    for (const k of seriesKeys) {
+      const prev = i > 0 ? rows[i - 1][k] ?? 0 : 0;
+      out[k] = prev === 0 ? 0 : (((row[k] ?? 0) - prev) / Math.abs(prev)) * 100;
+    }
+    return out;
+  });
+}

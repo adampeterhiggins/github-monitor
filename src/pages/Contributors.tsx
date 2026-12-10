@@ -43,6 +43,9 @@ import {
   rollUp,
   sliceAxisRows,
   toCumulative,
+  toGrowth,
+  toRateChange,
+  toRollingRate,
   weekWindow,
   type Granularity,
 } from "../lib/agg/series";
@@ -75,6 +78,7 @@ import {
   MenuButton,
   Modal,
   Segmented,
+  Slider,
   SeriesLimitSlider,
   WhenVisible,
   parseSeriesLimit,
@@ -89,7 +93,35 @@ type Breakdown = "none" | "contributor" | "repository";
  * Separate from the bucket size: a cumulative month and a cumulative week are
  * the same curve drawn at different densities, and that density is the choice.
  */
-type Aggregation = "cumulative" | "period";
+type Aggregation = "cumulative" | "period" | "trend" | "change" | "growth" | "withRate";
+
+/** What a reading needs besides the rows: the smoothing window, in buckets. */
+interface Reading {
+  aggregation: Aggregation;
+  window: number;
+}
+
+/** Running totals and the rate-of-change readings, all from per-bucket rows. */
+function applyReading(
+  rows: Array<Record<string, number>>,
+  keys: string[],
+  reading: Reading,
+  baseline?: Record<string, number>,
+) {
+  switch (reading.aggregation) {
+    case "cumulative":
+    case "withRate":
+      return toCumulative(rows, keys, baseline);
+    case "trend":
+      return toRollingRate(rows, keys, reading.window);
+    case "change":
+      return toRateChange(rows, keys, reading.window);
+    case "growth":
+      return toGrowth(rows, keys);
+    default:
+      return rows;
+  }
+}
 
 /* Module-level so the timeline rows are not rebuilt on every render. */
 
@@ -104,6 +136,10 @@ const AGGREGATIONS: Array<{ value: Aggregation; label: string; title: string }> 
     label: "Each period",
     title: "Each point is only what happened in that day, week, month or quarter",
   },
+  { value: "trend", label: "Trend", title: "Average per period over the trailing window" },
+  { value: "change", label: "Change", title: "How much the trend moved over one window" },
+  { value: "growth", label: "Growth", title: "Percent change on the previous period" },
+  { value: "withRate", label: "Both", title: "Running total with its trend underneath" },
 ];
 
 const GRANULARITIES: Array<{ value: Granularity; label: string }> = [
@@ -204,18 +240,30 @@ function buildCardChart(
   baseline: Record<string, number> | undefined,
   split: boolean,
   granularity: Granularity,
-  cumulative: boolean,
+  reading: Reading,
   axisWindow?: { fromMs: number; toMs: number } | null,
 ) {
   const keys = series.map((sr) => sr.key);
   const rolled = rollUp(base, keys, granularity);
-  const computed = cumulative ? toCumulative(rolled, keys, baseline) : rolled;
+  const computed = applyReading(rolled, keys, reading, baseline);
   return {
     series,
     keys,
     split,
     data: axisWindow ? sliceAxisRows(computed, axisWindow.fromMs, axisWindow.toMs, granularity) : computed,
   };
+}
+
+/**
+ * Card axes label their bounds, and the trend readings average to fractions, so
+ * round outwards to whole numbers with an even span: the midpoint tick between
+ * them is then whole too.
+ */
+function wholeBounds({ floor, ceiling }: { floor: number; ceiling: number }) {
+  const low = Math.floor(floor);
+  let high = Math.ceil(ceiling);
+  if ((high - low) % 2 !== 0 && low !== 0) high += 1;
+  return { floor: low, ceiling: high };
 }
 
 interface ContributorCard {
@@ -272,9 +320,17 @@ export function Contributors() {
     localStorage.setItem("github-monitor.valueMode", migrated ? "share" : "total");
     return migrated ? "share" : "total";
   });
-  const [aggregation, setAggregation] = useState<Aggregation>(() =>
-    localStorage.getItem("github-monitor.cumulative") === "true" ? "cumulative" : "period",
-  );
+  const [aggregation, setAggregation] = useState<Aggregation>(() => {
+    const stored = localStorage.getItem("github-monitor.reading");
+    if (AGGREGATIONS.some((o) => o.value === stored)) return stored as Aggregation;
+    return localStorage.getItem("github-monitor.cumulative") === "true" ? "cumulative" : "period";
+  });
+  /** Trailing window for the trend readings, in buckets of the chosen period. */
+  const [rateWindow, setRateWindow] = useState(() => {
+    const n = Number(localStorage.getItem("github-monitor.rateWindow"));
+    return Number.isInteger(n) && n >= 2 && n <= 26 ? n : 8;
+  });
+  const reading = useMemo<Reading>(() => ({ aggregation, window: rateWindow }), [aggregation, rateWindow]);
   const [bucket, setBucket] = useState<Granularity>(() => {
     const stored = localStorage.getItem("github-monitor.granularity");
     return stored === "day" || stored === "week" || stored === "month" || stored === "quarter"
@@ -299,7 +355,16 @@ export function Contributors() {
   /** Net lines can be negative, which several defaults here assume away. */
   const signedMetric = metricCanBeNegative(metric);
 
-  const cumulative = aggregation === "cumulative";
+  const cumulative = aggregation === "cumulative" || aggregation === "withRate";
+  /**
+   * Change and growth go both ways and do not add up across series — a stack of
+   * growth rates, or a share of one, means nothing — so those readings always
+   * overlay their series as totals. The stored preferences are left alone.
+   */
+  const signedReading = aggregation === "change" || aggregation === "growth";
+  const drawStack: StackMode = signedReading ? "overlaid" : stackMode;
+  const drawValues: ValueMode = signedReading ? "total" : valueMode;
+  const unit: "count" | "rate" | "percent" = aggregation === "growth" ? "percent" : aggregation === "trend" || aggregation === "change" ? "rate" : "count";
   /**
    * Per day reads the commit log rather than the weekly stats, and that log has
    * no line counts — so for a line metric the day falls back to weeks, and the
@@ -319,7 +384,8 @@ export function Contributors() {
   /** Stable across renders of the options panel. The two choices persist apart,
    * so picking a running total no longer forgets the bucket size under it. */
   const chooseAggregation = useCallback((value: Aggregation) => {
-    localStorage.setItem("github-monitor.cumulative", String(value === "cumulative"));
+    localStorage.setItem("github-monitor.cumulative", String(value === "cumulative" || value === "withRate"));
+    localStorage.setItem("github-monitor.reading", value);
     setAggregation(value);
   }, []);
   const chooseGranularity = useCallback((value: Granularity) => {
@@ -610,12 +676,12 @@ export function Contributors() {
 
     const keys = series.map((sr) => sr.key);
     const rolled = rollUp(base, keys, granularity);
-    const computed = cumulative ? toCumulative(rolled, keys) : rolled;
-    const data = xAxisWindow
-      ? sliceAxisRows(computed, xAxisWindow.fromMs, xAxisWindow.toMs, granularity)
-      : computed;
-    return { series, data };
-  }, [orgStack, masterSeries, metric, granularity, cumulative, xAxisWindow]);
+    const computed = applyReading(rolled, keys, reading);
+    const slice = (rows: Array<Record<string, number>>) =>
+      xAxisWindow ? sliceAxisRows(rows, xAxisWindow.fromMs, xAxisWindow.toMs, granularity) : rows;
+    const rate = reading.aggregation === "withRate" ? slice(toRollingRate(rolled, keys, reading.window)) : null;
+    return { series, data: slice(computed), rate };
+  }, [orgStack, masterSeries, metric, granularity, reading, xAxisWindow]);
 
   // Keep the chart's input fixed while brushing. Recharts slices the plotted
   // rows itself, and changing the input would reset its handles and running totals.
@@ -897,7 +963,7 @@ export function Contributors() {
           stack.baseline,
           true,
           granularity,
-          cumulative,
+          reading,
           cardAxisWindow,
         );
       }
@@ -915,16 +981,16 @@ export function Contributors() {
         { value: before },
         false,
         granularity,
-        cumulative,
+        reading,
         cardAxisWindow,
       );
     });
 
     return {
       byLogin: new Map(shownCards.map((c, i) => [c.login, charts[i]])),
-      ...chartBounds(charts, stackMode !== "overlaid"),
+      ...wholeBounds(chartBounds(charts, drawStack !== "overlaid")),
     };
-  }, [shownCards, cardStacks, cardBuckets, daily, dailyByLoginMap, byLogin, metric, granularity, cumulative, stackMode, cardAxisWindow]);
+  }, [shownCards, cardStacks, cardBuckets, daily, dailyByLoginMap, byLogin, metric, granularity, cumulative, reading, drawStack, cardAxisWindow]);
 
   /**
    * Whether anything behind the filter button is off its default. Marks the
@@ -955,6 +1021,21 @@ export function Contributors() {
           options={AGGREGATIONS}
         />
       </LabeledControl>
+      {aggregation === "trend" || aggregation === "change" || aggregation === "withRate" ? (
+        <LabeledControl label="Window">
+          <Slider
+            ariaLabel="Trend window"
+            min={2}
+            max={26}
+            value={rateWindow}
+            format={(n) => `${n}${{ day: "d", week: "w", month: "mo", quarter: "q" }[granularity]}`}
+            onChange={(n) => {
+              localStorage.setItem("github-monitor.rateWindow", String(n));
+              setRateWindow(n);
+            }}
+          />
+        </LabeledControl>
+      ) : null}
       <LabeledControl label="Period">
         <Segmented<Granularity>
           ariaLabel="Time period"
@@ -1020,8 +1101,8 @@ export function Contributors() {
           stretch
           // Here it is the card's own split that decides whether stacking means
           // anything, not the headline chart's breakdown.
-          disabled={cardSplit === "none"}
-          value={stackMode}
+          disabled={cardSplit === "none" || signedReading}
+          value={drawStack}
           onChange={(v) => persist("github-monitor.stackMode", v, setStackMode)}
           options={STACKINGS}
         />
@@ -1029,8 +1110,8 @@ export function Contributors() {
           ariaLabel="Values"
           stretch
           // A share of one series is always 100%, so this needs something to split.
-          disabled={cardSplit === "none"}
-          value={valueMode}
+          disabled={cardSplit === "none" || signedReading}
+          value={drawValues}
           onChange={(v) => persist("github-monitor.valueMode", v, setValueMode)}
           options={VALUE_MODES}
         />
@@ -1069,7 +1150,10 @@ export function Contributors() {
     return masterSeries.filter((row) => buckets.has(row.week) && row.value !== 0);
   }, [masterSeries, visibleAxis]);
   const grandTotal = cards.reduce((a, c) => a + c[metric], 0);
-  const valueLabel = metricLabel(metric).toLowerCase();
+  const valueLabel =
+    aggregation === "trend" || aggregation === "change"
+      ? `${metricLabel(metric).toLowerCase()} per ${{ day: "day", week: "week", month: "month", quarter: "quarter" }[granularity]}`
+      : metricLabel(metric).toLowerCase();
 
   /**
    * The headline chart as one element, rebuilt only when something it draws
@@ -1084,10 +1168,11 @@ export function Contributors() {
         series={orgChart.series}
         shape={shape}
         stepped={stepped}
-        stackMode={stackMode}
-        values={valueMode}
+        stackMode={drawStack}
+        values={drawValues}
         height={260}
         valueLabel={valueLabel}
+        unit={unit}
         labelOf={(week) => bucketLabel(week, granularity)}
         activeKeys={activeKeys}
         onToggleKey={toggleKey}
@@ -1099,20 +1184,31 @@ export function Contributors() {
       />
     ),
     [
-      orgChart, shape, stepped, stackMode, valueMode, valueLabel, granularity, activeKeys,
+      orgChart, shape, stepped, drawStack, drawValues, valueLabel, unit, granularity, activeKeys,
       toggleKey, lastChartIndex, brushRange, handleBrush, yAxis, hideOther,
     ],
   );
 
   /** One object for every card, so an unchanged view is not a changed prop. */
   const cardView = useMemo(
-    () => ({ shape, stepped, cumulative, stackMode, valueMode, granularity, yFit: yAxis === "fit" && !sharedScale, hideOther }),
-    [shape, stepped, cumulative, stackMode, valueMode, granularity, yAxis, sharedScale, hideOther],
+    () => ({
+      shape, stepped, smooth: cumulative || aggregation === "trend", stackMode: drawStack, valueMode: drawValues,
+      granularity, yFit: yAxis === "fit" && !sharedScale, hideOther, unit, valueLabel,
+    }),
+    [shape, stepped, cumulative, aggregation, drawStack, drawValues, granularity, yAxis, sharedScale, hideOther, unit, valueLabel],
   );
   const loading =
     totals.isFetching || perLogin.isFetching || (daily && (dailyTotals.isFetching || dailyByLogin.isFetching));
   const grain = { day: "day", week: "week", month: "month", quarter: "quarter" }[granularity];
-  const readingLabel = cumulative ? `Cumulative by ${grain}` : `Each ${grain}`;
+  const windowLabel = `${rateWindow}-${grain} average`;
+  const readingLabel = {
+    cumulative: `Cumulative by ${grain}`,
+    period: `Each ${grain}`,
+    trend: `${metricLabel(metric)} per ${grain}, ${windowLabel}`,
+    change: `Change in the ${windowLabel} over ${rateWindow} ${grain}s`,
+    growth: `% change on the previous ${grain}`,
+    withRate: `Cumulative by ${grain}, with the ${windowLabel} beneath`,
+  }[aggregation];
   const bucketEnd = (start: number) => (start + (daily ? DAY_SECONDS : WEEK_SECONDS)) * 1000 - 1;
   /** The commit log fills in on the next sync; until then per day has nothing to draw. */
   const dailyMissing =
@@ -1225,8 +1321,8 @@ export function Contributors() {
                   stretch
                   // Nothing to stack without a breakdown, but hiding the control
                   // would make the popover jump as the breakdown changes.
-                  disabled={breakdown === "none"}
-                  value={stackMode}
+                  disabled={breakdown === "none" || signedReading}
+                  value={drawStack}
                   onChange={(v) => persist("github-monitor.stackMode", v, setStackMode)}
                   options={STACKINGS}
                 />
@@ -1234,8 +1330,8 @@ export function Contributors() {
                   ariaLabel="Values"
                   stretch
                   // A share of one series is always 100%, so this needs a breakdown.
-                  disabled={breakdown === "none"}
-                  value={valueMode}
+                  disabled={breakdown === "none" || signedReading}
+                  value={drawValues}
                   onChange={(v) => persist("github-monitor.valueMode", v, setValueMode)}
                   options={VALUE_MODES}
                 />
@@ -1292,6 +1388,25 @@ export function Contributors() {
           }
         >
           {orgTimeline}
+          {orgChart.rate ? (
+            <div className="mt-2 border-t border-hairline pt-2">
+              <p className="mb-1 text-[11px] text-ink-muted">Trend · {windowLabel} per {grain}</p>
+              <TimelineArea
+                data={orgChart.rate}
+                series={orgChart.series}
+                shape="line"
+                stackMode={drawStack}
+                values={drawValues}
+                unit="rate"
+                height={120}
+                valueLabel={`${valueLabel} per ${grain}`}
+                labelOf={(week) => bucketLabel(week, granularity)}
+                activeKeys={activeKeys}
+                onToggleKey={toggleKey}
+                hideOther={hideOther}
+              />
+            </div>
+          ) : null}
         </ChartCard>
 
         {cards.length === 0 ? (
@@ -1486,10 +1601,12 @@ const ContributorCardView = memo(function ContributorCardView({
   view: {
     shape: TimelineShape;
     stepped: boolean;
-    /** Running totals thin by their level, per-period values by their peaks. */
-    cumulative: boolean;
+    /** Running totals and trends thin by their level, per-period values by their peaks. */
+    smooth: boolean;
     stackMode: StackMode;
     valueMode: ValueMode;
+    unit: "count" | "rate" | "percent";
+    valueLabel: string;
     granularity: Granularity;
     /** Only on an own-scale card: a shared ceiling is what makes cards comparable. */
     yFit: boolean;
@@ -1577,7 +1694,7 @@ const ContributorCardView = memo(function ContributorCardView({
           yMax={yMax}
           yMin={yMin}
           height={72}
-          downsample={view.cumulative ? "level" : "peak"}
+          downsample={view.smooth ? "level" : "peak"}
         />
       ) : (
         <TimelineArea
@@ -1588,13 +1705,14 @@ const ContributorCardView = memo(function ContributorCardView({
           stackMode={view.stackMode}
           values={view.valueMode}
           height={96}
-          valueLabel={metric}
+          valueLabel={view.valueLabel}
+          unit={view.unit}
           labelOf={(week) => bucketLabel(week, view.granularity)}
           yMax={yMax}
           yMin={yMin}
           yFit={view.yFit}
           hideOther={view.hideOther}
-          downsample={view.cumulative ? "level" : "peak"}
+          downsample={view.smooth ? "level" : "peak"}
         />
       ),
     [chart, view, metric, yMax, yMin],
