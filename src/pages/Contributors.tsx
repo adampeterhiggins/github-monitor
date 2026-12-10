@@ -75,7 +75,9 @@ import {
   MenuButton,
   Modal,
   Segmented,
+  SeriesLimitSlider,
   WhenVisible,
+  parseSeriesLimit,
   compact,
   full,
 } from "../components/ui";
@@ -160,22 +162,6 @@ const Y_AXES: Array<{ value: "full" | "fit"; label: string }> = [
 const CARD_SPLITS: Array<{ value: "none" | "repository"; label: string }> = [
   { value: "none", label: "Total" },
   { value: "repository", label: "By repository" },
-];
-
-/**
- * How many entities a breakdown draws separately before the tail becomes "Other".
- *
- * The palette has eight categorical slots and the eighth is the last one with a
- * validated hue, so eight is the honest default. "All" is offered anyway, because
- * a chart of forty repositories is a fair thing to want to see in full — past the
- * eighth the hues repeat, which the option says so you can decide whether that
- * trade is worth it here.
- */
-const SERIES_LIMITS: Array<{ value: string; label: string }> = [
-  { value: "4", label: "4" },
-  { value: "6", label: "6" },
-  { value: "8", label: "8" },
-  { value: "all", label: "All" },
 ];
 
 const DAY_MS = DAY_SECONDS * 1000;
@@ -306,7 +292,7 @@ export function Contributors() {
 
   /** How many series a breakdown draws before folding the rest into "Other". */
   const [seriesLimit, setSeriesLimit] = useState<string>(
-    () => localStorage.getItem("github-monitor.seriesLimit") || "8",
+    () => parseSeriesLimit(localStorage.getItem("github-monitor.seriesLimit")),
   );
   const maxSeries = seriesLimit === "all" ? Number.POSITIVE_INFINITY : Number(seriesLimit);
 
@@ -1012,13 +998,9 @@ export function Contributors() {
           />
         </LabeledControl>
         <LabeledControl label="Show">
-          <Segmented
-            ariaLabel="Series before Other"
-            variant="bare"
-            stretch
+          <SeriesLimitSlider
             value={seriesLimit}
             onChange={(v) => persist("github-monitor.seriesLimit", v, setSeriesLimit)}
-            options={SERIES_LIMITS}
           />
         </LabeledControl>
         <Checkbox
@@ -1221,13 +1203,9 @@ export function Contributors() {
                   />
                 </LabeledControl>
                 <LabeledControl label="Show">
-                  <Segmented
-                    ariaLabel="Series before Other"
-                    variant="bare"
-                    stretch
+                  <SeriesLimitSlider
                     value={seriesLimit}
                     onChange={(v) => persist("github-monitor.seriesLimit", v, setSeriesLimit)}
-                    options={SERIES_LIMITS}
                   />
                 </LabeledControl>
                 <Checkbox

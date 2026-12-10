@@ -219,6 +219,7 @@ export function Slider({
   onChange,
   ariaLabel,
   format = String,
+  disabled,
 }: {
   value: number;
   min: number;
@@ -227,12 +228,14 @@ export function Slider({
   onChange: (value: number) => void;
   ariaLabel: string;
   format?: (value: number) => string;
+  disabled?: boolean;
 }) {
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-2 px-1.5">
+    <div className={clsx("flex min-w-0 flex-1 items-center gap-2 px-1.5", disabled && "opacity-50")}>
       <input
         type="range"
-        className="slider min-w-0 flex-1"
+        className="slider min-w-0 flex-1 disabled:cursor-not-allowed"
+        disabled={disabled}
         min={min}
         max={max}
         step={step}
@@ -241,12 +244,59 @@ export function Slider({
         aria-valuemin={min}
         aria-valuemax={max}
         aria-valuenow={value}
+        aria-valuetext={format(value)}
         onChange={(e) => onChange(Number(e.target.value))}
       />
       <span className="w-8 shrink-0 text-right text-[11px] tabular text-ink-secondary">
         {format(value)}
       </span>
     </div>
+  );
+}
+
+/** Largest numeric stop on the series-limit slider; the stop after it is "All". */
+export const SERIES_LIMIT_MAX = 12;
+const SERIES_LIMIT_ALL = SERIES_LIMIT_MAX + 1;
+
+/**
+ * A stored series limit: a count from 1 to SERIES_LIMIT_MAX, or "all". Anything
+ * else (a missing key, an old or hand-edited value) falls back.
+ */
+export function parseSeriesLimit(value: string | null, fallback = "8"): string {
+  if (value === "all") return value;
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 1 && n <= SERIES_LIMIT_MAX ? String(n) : fallback;
+}
+
+/**
+ * How many series a chart draws before folding the rest into "Other".
+ *
+ * The palette has eight validated categorical hues, so eight stays the default;
+ * higher stops and "All" are offered anyway, and the colours repeat past eight.
+ */
+export function SeriesLimitSlider({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+}) {
+  const position = value === "all" ? SERIES_LIMIT_ALL : Number(value);
+  return (
+    <Slider
+      ariaLabel="Series before Other"
+      min={1}
+      max={SERIES_LIMIT_ALL}
+      value={position}
+      disabled={disabled}
+      format={(n) => (n === SERIES_LIMIT_ALL ? "All" : String(n))}
+      onChange={(n) => {
+        const next = n === SERIES_LIMIT_ALL ? "all" : String(n);
+        if (next !== value) onChange(next);
+      }}
+    />
   );
 }
 
