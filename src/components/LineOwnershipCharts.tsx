@@ -9,7 +9,7 @@ import type { NormalizedRepoHistory } from "../lib/ownershipHistory";
 import { selectOwnershipPeople, type OwnershipAccountIndex } from "../lib/ownershipIdentity";
 import { measure, profileRender } from "../lib/perf";
 import { HeatMatrix, RankedBars, TimelineArea, type TimelineShape } from "./charts";
-import { Button, ChartCard, Checkbox, DataTable, FilterPopover, LabeledControl, Segmented, Spinner, full } from "./ui";
+import { Button, ChartCard, Checkbox, DataTable, FilterPopover, LabeledControl, Segmented, SeriesLimitSlider, Spinner, full, parseSeriesLimit } from "./ui";
 
 type Summary = OwnershipSummary;
 const percent = (value: number) => `${value.toFixed(1)}%`;
@@ -25,12 +25,6 @@ const HISTORY_SPLITS: Array<{ value: OwnershipHistorySplit; label: string }> = [
   { value: "people", label: "People" },
   { value: "repository", label: "Repository" },
   { value: "total", label: "Total" },
-];
-const HISTORY_LIMITS = [
-  { value: "4", label: "4" },
-  { value: "6", label: "6" },
-  { value: "8", label: "8" },
-  { value: "all", label: "All" },
 ];
 const HISTORY_STACKS = [
   { value: "stacked" as const, label: "Stacked" },
@@ -156,7 +150,7 @@ export function OwnershipHistoryChart({ histories, selectedLogins, repositories,
 }) {
   const [shape, setShape] = useState<TimelineShape>(() => storedChoice("github-monitor.ownership.shape", ["bar", "area", "line"], "area"));
   const [split, setSplit] = useState<OwnershipHistorySplit>(() => storedChoice("github-monitor.ownership.split", ["people", "repository", "total"], "people"));
-  const [seriesLimit, setSeriesLimit] = useState(() => storedChoice("github-monitor.ownership.seriesLimit", ["4", "6", "8", "all"], "8"));
+  const [seriesLimit, setSeriesLimit] = useState(() => parseSeriesLimit(localStorage.getItem("github-monitor.ownership.seriesLimit")));
   const [stackMode, setStackMode] = useState<"stacked" | "overlaid">(() => storedChoice("github-monitor.ownership.stackMode", ["stacked", "overlaid"], "stacked"));
   const [values, setValues] = useState<"total" | "share">(() => storedChoice("github-monitor.ownership.valueMode", ["total", "share"], "total"));
   const [hideOther, setHideOther] = useState(() => storedChoice("github-monitor.ownership.hideOther", ["true", "false"], "false") === "true");
@@ -287,7 +281,7 @@ export function OwnershipHistoryChart({ histories, selectedLogins, repositories,
           <Segmented ariaLabel="Repository names" variant="bare" stretch value={repoLabel} options={REPO_LABELS} disabled={split !== "repository"} onChange={(value) => remember("github-monitor.ownership.repoLabel", value, setRepoLabel)} />
         </LabeledControl>
         <LabeledControl label="Show">
-          <Segmented ariaLabel="Series before Other" variant="bare" stretch value={seriesLimit} options={HISTORY_LIMITS} disabled={singleSeries} onChange={(value) => remember("github-monitor.ownership.seriesLimit", value, setSeriesLimit)} />
+          <SeriesLimitSlider value={seriesLimit} disabled={singleSeries} onChange={(value) => remember("github-monitor.ownership.seriesLimit", value, setSeriesLimit)} />
         </LabeledControl>
         <Checkbox checked={hideOther} disabled={singleSeries || seriesLimit === "all"}
           onChange={(value) => remember("github-monitor.ownership.hideOther", value, setHideOther)}
