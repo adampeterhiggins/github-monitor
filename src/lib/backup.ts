@@ -123,7 +123,7 @@ export async function exportBackup(options: { includeToken: boolean }): Promise<
     // Fold the journal into the file, so the copy that is saved is complete.
     await staged.execute("PRAGMA wal_checkpoint(TRUNCATE)");
   } finally {
-    await staged.close();
+    await staged.close(staged.path);
   }
   return invoke<string | null>("save_backup", { defaultName: backupFileName() });
 }
@@ -195,7 +195,7 @@ export async function openBackup(): Promise<BackupSummary | null> {
         owners: owners.map((o) => ({ owner: o.owner, repos: Number(o.repos) })),
       };
     } finally {
-      await staged.close();
+      await staged.close(staged.path);
     }
   } catch (err) {
     await invoke("discard_backup").catch(() => undefined);
