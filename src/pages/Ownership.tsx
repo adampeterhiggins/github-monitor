@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { useScope, useScopedQuery } from "../lib/hooks";
 import { contributorWeeklyByLogin, ownershipCells } from "../lib/db/queries";
-import { allocateUnits, concentration } from "../lib/agg/concentration";
+import { allocateUnits, concentration, rollingConcentration } from "../lib/agg/concentration";
+import { ReadingOptions, useReading } from "../components/ReadingChart";
 import { PERIODS, axisWeeksFor, dayKey, formatDate } from "../lib/agg/weeks";
 import { useApp } from "../lib/state/app";
 import { useVizPalette } from "../lib/viz/useVizPalette";
@@ -40,6 +41,17 @@ const LIMIT_OPTIONS: Array<{ value: MatrixLimit; label: string }> = [
   { value: "all", label: "All" },
 ];
 
+/**
+ * A running total or growth rate of a share means nothing, so concentration
+ * offers only the smoothed share and how far it moved.
+ */
+const CONCENTRATION_READINGS = ["period" as const, "trend" as const, "change" as const];
+const CONCENTRATION_LABELS = {
+  period: { label: "Each week", title: "Each point is that week's commits alone" },
+  trend: { title: "Commits pooled over the trailing window, then shared out" },
+  change: { title: "How many percentage points the pooled share moved over one window" },
+};
+
 function pct(share: number): string {
   if (share <= 0) return "0%";
   const n = share * 100;
@@ -60,6 +72,8 @@ export function Ownership() {
   const period = useApp((s) => s.period);
   const periodLabel = PERIODS.find((p) => p.id === period)?.label ?? "the selected period";
   const palette = useVizPalette();
+  const concentrationReading = useReading("concentration", "week", CONCENTRATION_READINGS);
+  const { aggregation: concentrationMode, window: concentrationWindow } = concentrationReading.reading;
 
   const [peopleLimit, setPeopleLimit] = useState<MatrixLimit>(DEFAULT_PEOPLE);
   const [repoLimit, setRepoLimit] = useState<MatrixLimit>(DEFAULT_REPOS);
@@ -122,27 +136,43 @@ export function Ownership() {
   const org = useMemo(() => concentration(byPerson.map((p) => p.commits)), [byPerson]);
 
   const overTime = useMemo(() => {
-    const byWeek = new Map<number, number[]>();
+    const byWeek = new Map<number, Map<string, number>>();
     for (const r of weekly.data ?? []) {
       const commits = Number(r.commits);
       if (commits <= 0) continue;
-      const list = byWeek.get(r.week) ?? [];
-      list.push(commits);
-      byWeek.set(r.week, list);
+      const people = byWeek.get(r.week) ?? new Map<string, number>();
+      people.set(r.login.toLowerCase(), (people.get(r.login.toLowerCase()) ?? 0) + commits);
+      byWeek.set(r.week, people);
     }
-    return axisWeeksFor(scope.range.fromWeek, scope.range.toWeek, [...byWeek.keys()]).map((week) => {
-      const c = concentration(byWeek.get(week) ?? []);
+    const weeks = axisWeeksFor(scope.range.fromWeek, scope.range.toWeek, [...byWeek.keys()]);
+    const buckets = weeks.map((week) => byWeek.get(week) ?? new Map<string, number>());
+    const each =
+      concentrationMode === "period"
+        ? buckets.map((b) => concentration([...b.values()]))
+        : rollingConcentration(buckets, concentrationWindow);
+    const points = (c: { top1: number; top3: number; top5: number }) => ({
+      top1: Math.round(c.top1 * 100),
+      top3: Math.round(c.top3 * 100),
+      top5: Math.round(c.top5 * 100),
+    });
+    return weeks.map((week, i) => {
+      const c = each[i];
+      const now = points(c);
+      // Change: the pooled share now against one window earlier, in points.
+      const before = concentrationMode === "change" && i >= concentrationWindow ? points(each[i - concentrationWindow]) : null;
       return {
         week,
         day: dayKey(week * 1000),
-        top1: Math.round(c.top1 * 100),
-        top3: Math.round(c.top3 * 100),
-        top5: Math.round(c.top5 * 100),
+        top1: concentrationMode === "change" ? (before ? now.top1 - before.top1 : 0) : now.top1,
+        top3: concentrationMode === "change" ? (before ? now.top3 - before.top3 : 0) : now.top3,
+        top5: concentrationMode === "change" ? (before ? now.top5 - before.top5 : 0) : now.top5,
         commits: c.total,
         people: c.contributors,
       };
     });
-  }, [weekly.data, scope.range.fromWeek, scope.range.toWeek]);
+  }, [weekly.data, scope.range.fromWeek, scope.range.toWeek, concentrationMode, concentrationWindow]);
+  const shareText = (n: number) =>
+    concentrationMode === "change" ? `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(n)} pts` : `${n}%`;
 
   const waffle = useMemo(() => {
     const top = byPerson.slice(0, 8);
@@ -299,8 +329,15 @@ export function Ownership() {
 
       <ChartCard
         title="Concentration over time"
-        subtitle="Share of that week's commits held by the most active people"
+        subtitle={
+          concentrationMode === "period"
+            ? "Share of that week's commits held by the most active people"
+            : concentrationMode === "trend"
+              ? `Share of the trailing ${concentrationWindow} weeks' commits held by the most active people`
+              : `How far the ${concentrationWindow}-week pooled share moved over ${concentrationWindow} weeks, in percentage points`
+        }
         loading={weekly.isFetching}
+        actions={<ReadingOptions state={concentrationReading} labels={CONCENTRATION_LABELS} />}
         table={
           <DataTable
             rows={overTime.filter((d) => d.commits > 0)}
@@ -319,21 +356,21 @@ export function Ownership() {
                 key: "top1",
                 header: "Top person",
                 align: "right",
-                render: (r) => `${r.top1}%`,
+                render: (r) => shareText(r.top1),
                 sortValue: (r) => r.top1,
               },
               {
                 key: "top3",
                 header: "Top 3",
                 align: "right",
-                render: (r) => `${r.top3}%`,
+                render: (r) => shareText(r.top3),
                 sortValue: (r) => r.top3,
               },
               {
                 key: "top5",
                 header: "Top 5",
                 align: "right",
-                render: (r) => `${r.top5}%`,
+                render: (r) => shareText(r.top5),
                 sortValue: (r) => r.top5,
               },
               {
@@ -362,7 +399,7 @@ export function Ownership() {
             { key: "top5", label: "Top 5", slot: 2 },
           ]}
           height={240}
-          valueFormatter={(n) => `${n}%`}
+          valueFormatter={shareText}
         />
       </ChartCard>
 

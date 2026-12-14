@@ -42,13 +42,17 @@ import {
   chartBounds,
   rollUp,
   sliceAxisRows,
-  toCumulative,
-  toGrowth,
-  toRateChange,
   toRollingRate,
   weekWindow,
   type Granularity,
 } from "../lib/agg/series";
+import {
+  AGGREGATIONS as SHARED_AGGREGATIONS,
+  applyReading,
+  isAggregation,
+  type Aggregation,
+  type Reading,
+} from "../lib/agg/reading";
 import {
   DAY_SECONDS,
   WEEK_SECONDS,
@@ -88,59 +92,12 @@ import {
 
 type Breakdown = "none" | "contributor" | "repository";
 
-/**
- * Whether a point carries the total forward, or stands for its own bucket.
- * Separate from the bucket size: a cumulative month and a cumulative week are
- * the same curve drawn at different densities, and that density is the choice.
- */
-type Aggregation = "cumulative" | "period" | "trend" | "change" | "growth" | "withRate";
-
-/** What a reading needs besides the rows: the smoothing window, in buckets. */
-interface Reading {
-  aggregation: Aggregation;
-  window: number;
-}
-
-/** Running totals and the rate-of-change readings, all from per-bucket rows. */
-function applyReading(
-  rows: Array<Record<string, number>>,
-  keys: string[],
-  reading: Reading,
-  baseline?: Record<string, number>,
-) {
-  switch (reading.aggregation) {
-    case "cumulative":
-    case "withRate":
-      return toCumulative(rows, keys, baseline);
-    case "trend":
-      return toRollingRate(rows, keys, reading.window);
-    case "change":
-      return toRateChange(rows, keys, reading.window);
-    case "growth":
-      return toGrowth(rows, keys);
-    default:
-      return rows;
-  }
-}
-
 /* Module-level so the timeline rows are not rebuilt on every render. */
 
-const AGGREGATIONS: Array<{ value: Aggregation; label: string; title: string }> = [
-  {
-    value: "cumulative",
-    label: "Cumulative",
-    title: "Running total. The period sets how often a point is drawn",
-  },
-  {
-    value: "period",
-    label: "Each period",
-    title: "Each point is only what happened in that day, week, month or quarter",
-  },
-  { value: "trend", label: "Trend", title: "Average per period over the trailing window" },
-  { value: "change", label: "Change", title: "How much the trend moved over one window" },
-  { value: "growth", label: "Growth", title: "Percent change on the previous period" },
-  { value: "withRate", label: "Both", title: "Running total with its trend underneath" },
-];
+/** Here the bucket size is a choice of its own, so the running total says so. */
+const AGGREGATIONS = SHARED_AGGREGATIONS.map((o) =>
+  o.value === "cumulative" ? { ...o, title: "Running total. The period sets how often a point is drawn" } : o,
+);
 
 const GRANULARITIES: Array<{ value: Granularity; label: string }> = [
   { value: "day", label: "Day" },
@@ -322,7 +279,7 @@ export function Contributors() {
   });
   const [aggregation, setAggregation] = useState<Aggregation>(() => {
     const stored = localStorage.getItem("github-monitor.reading");
-    if (AGGREGATIONS.some((o) => o.value === stored)) return stored as Aggregation;
+    if (isAggregation(stored)) return stored;
     return localStorage.getItem("github-monitor.cumulative") === "true" ? "cumulative" : "period";
   });
   /** Trailing window for the trend readings, in buckets of the chosen period. */

@@ -4,12 +4,16 @@ import { commitActivityDaily, commitsByRepo, contributorWeeklyTotals } from "../
 import { WEEK_SECONDS, axisWeeksFor, formatDate } from "../lib/agg/weeks";
 import { PageShell } from "../components/PageShell";
 import { GroupedColumns, RankedBars, WeeklyColumns } from "../components/charts";
+import { ReadingChart, ReadingOptions, useReading } from "../components/ReadingChart";
 import { Card, CardHeader, ChartCard, DataTable, StatTile, full } from "../components/ui";
+
+const COMMIT_SERIES = [{ key: "value", label: "Commits", slot: 0 }];
 
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 export function Commits() {
   const scope = useScope();
+  const reading = useReading("commits", "week");
 
   const weekly = useScopedQuery("commits-weekly", scope, (db) =>
     contributorWeeklyTotals(db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek, scope.logins),
@@ -96,6 +100,7 @@ export function Commits() {
             scope.range.toWeek * 1000,
           )}`}
           loading={weekly.isFetching}
+          actions={<ReadingOptions state={reading} />}
           table={
             <DataTable
               rows={series.filter((d) => d.value > 0)}
@@ -120,7 +125,17 @@ export function Commits() {
             />
           }
         >
-          <WeeklyColumns data={series} metricLabel="commits" height={260} withBrush />
+          <ReadingChart
+            state={reading}
+            rows={series}
+            series={COMMIT_SERIES}
+            valueLabel="commits"
+            metricLabel="Commits"
+            height={260}
+            withBrush
+          >
+            <WeeklyColumns data={series} metricLabel="commits" height={260} withBrush />
+          </ReadingChart>
         </ChartCard>
 
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">

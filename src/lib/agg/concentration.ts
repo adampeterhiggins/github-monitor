@@ -61,3 +61,31 @@ export function allocateUnits(weights: readonly number[], units: number): number
   for (let k = 0; k < remain; k++) out[order[k].i] += 1;
   return out;
 }
+
+/**
+ * Concentration over a trailing window: each person's counts pooled across the
+ * last `window` buckets, then shared out. Not the mean of each bucket's shares,
+ * which would let a quiet week with one committer count as much as a busy one,
+ * and an empty week drag every share towards zero.
+ *
+ * `buckets` holds one map of person → count per bucket, oldest first, with no
+ * gaps. The first `window - 1` buckets pool what history there is.
+ */
+export function rollingConcentration(
+  buckets: ReadonlyArray<ReadonlyMap<string, number>>,
+  window: number,
+): Concentration[] {
+  const n = Math.max(1, Math.floor(window));
+  const pooled = new Map<string, number>();
+  return buckets.map((bucket, i) => {
+    for (const [who, count] of bucket) pooled.set(who, (pooled.get(who) ?? 0) + count);
+    if (i >= n) {
+      for (const [who, count] of buckets[i - n]) {
+        const left = (pooled.get(who) ?? 0) - count;
+        if (left > 0) pooled.set(who, left);
+        else pooled.delete(who);
+      }
+    }
+    return concentration([...pooled.values()]);
+  });
+}

@@ -2,14 +2,18 @@ import { memo, Profiler, useCallback, useDeferredValue, useEffect, useMemo, useR
 import { bucketLabel } from "../lib/agg/series";
 import { formatDate } from "../lib/agg/weeks";
 import {
-  coarsenPlotRows, ownershipHistoryBuckets, plotBudget, projectOwnershipHistory, resolveOwnershipPeople,
-  type OwnershipHistorySeries, type OwnershipHistorySplit, type OwnershipPeriod, type OwnershipReading, type OwnershipSummary,
+  coarsenPlotRows, ownershipReadingRows, plotBudget, projectOwnershipHistory, rateKey, resolveOwnershipPeople,
+  type OwnershipHistorySeries, type OwnershipHistorySplit, type OwnershipPeriod, type OwnershipSummary,
 } from "../lib/lineOwnership";
+import {
+  AGGREGATIONS, isAggregation, isCumulative, isSignedReading, readingUnit, usesWindow, windowShort,
+  type Aggregation,
+} from "../lib/agg/reading";
 import type { NormalizedRepoHistory } from "../lib/ownershipHistory";
 import { selectOwnershipPeople, type OwnershipAccountIndex } from "../lib/ownershipIdentity";
 import { measure, profileRender } from "../lib/perf";
 import { HeatMatrix, RankedBars, TimelineArea, type TimelineShape } from "./charts";
-import { Button, ChartCard, Checkbox, DataTable, FilterPopover, LabeledControl, Segmented, SeriesLimitSlider, Spinner, full, parseSeriesLimit } from "./ui";
+import { Button, ChartCard, Checkbox, DataTable, FilterPopover, LabeledControl, Segmented, SeriesLimitSlider, Slider, Spinner, full, parseSeriesLimit } from "./ui";
 
 type Summary = OwnershipSummary;
 const percent = (value: number) => `${value.toFixed(1)}%`;
@@ -34,10 +38,21 @@ const HISTORY_VALUES = [
   { value: "total" as const, label: "Totals" },
   { value: "share" as const, label: "Share" },
 ];
-const HISTORY_READINGS: Array<{ value: OwnershipReading; label: string }> = [
-  { value: "cumulative", label: "Cumulative" },
-  { value: "period", label: "Each period" },
-];
+/** The shared readings, worded for a stock of lines rather than a count of events. */
+const HISTORY_READINGS = AGGREGATIONS.map((o) => ({
+  ...o,
+  title: {
+    cumulative: "Lines owned at the end of each period",
+    period: "Lines gained or lost in each period",
+    trend: "Average lines gained or lost per period over the trailing window",
+    change: "How much that average moved over one window",
+    growth: "Percent change in the lines gained on the previous period",
+    withRate: "Lines owned, with the average gained per period underneath",
+  }[o.value],
+}));
+const RATE_WINDOW = { min: 2, max: 26, initial: 8 };
+/** Height of the trend drawn beneath the lines owned. */
+const RATE_HEIGHT = 120;
 const HISTORY_PERIODS: Array<{ value: OwnershipPeriod; label: string }> = [
   { value: "day", label: "Day" },
   { value: "week", label: "Week" },
@@ -54,18 +69,22 @@ const REPO_LABELS = [
   { value: "name" as const, label: "Name only" },
 ];
 
-function historyCaption(reading: OwnershipReading, period: OwnershipPeriod): string {
+function historyCaption(reading: Aggregation, period: OwnershipPeriod, window: number): string {
   const span = PERIOD_SPAN[period];
   if (reading === "period") return `Each point is how many lines were gained or lost that ${span}.`;
+  if (reading === "trend") return `Each point is the lines gained or lost per ${span}, averaged over the last ${window} ${span}s.`;
+  if (reading === "change") return `Each point is how far the ${window}-${span} average of lines gained moved over ${window} ${span}s.`;
+  if (reading === "growth") return `Each point is the percent change in lines gained on the previous ${span}.`;
+  if (reading === "withRate") return `Lines owned at the end of each ${span}, with the ${window}-${span} average gained per ${span} beneath.`;
   if (period === "day") return "Each point is the lines owned that day. Days without commits keep the previous totals.";
   return `Each point is the lines owned on the last day of that ${span}.`;
 }
 
 /** The old menu stored the bucket size in the same key as cumulative. Those
  * choices were end-of-period levels, so they come back as cumulative. */
-function storedTimeline(): { reading: OwnershipReading; period: OwnershipPeriod } {
+function storedTimeline(): { reading: Aggregation; period: OwnershipPeriod } {
   const savedReading = localStorage.getItem("github-monitor.ownership.reading");
-  const reading: OwnershipReading = savedReading === "period" ? "period" : "cumulative";
+  const reading: Aggregation = isAggregation(savedReading) ? savedReading : "cumulative";
   const savedPeriod = localStorage.getItem("github-monitor.ownership.period");
   if (savedPeriod === "day" || savedPeriod === "week" || savedPeriod === "month" || savedPeriod === "quarter") {
     return { reading, period: savedPeriod };
@@ -107,14 +126,16 @@ const ANIMATION_WINDOW_MS = 1600;
 /** The plotted series. Memoised so a control change can paint before Recharts
  * rebuilds the marks. */
 const HistoryPlot = memo(function HistoryPlot({
-  plotted, series, shape, stackMode, values, reading, labelOf, withBrush, onBrushChange, activeKeys, onToggleKey, animate, yFit, hideOther,
+  plotted, series, shape, stackMode, values, reading, span, labelOf, withBrush, onBrushChange, activeKeys, onToggleKey, animate, yFit, hideOther,
 }: {
   plotted: Array<Record<string, number>>;
   series: OwnershipHistorySeries["series"];
   shape: TimelineShape;
   stackMode: "stacked" | "overlaid";
   values: "total" | "share";
-  reading: OwnershipReading;
+  reading: Aggregation;
+  /** The bucket size in words, for the rate readings' unit. */
+  span: string;
   labelOf: (week: number) => string;
   withBrush: boolean;
   onBrushChange: (range: { startIndex: number; endIndex: number }) => void;
@@ -124,13 +145,28 @@ const HistoryPlot = memo(function HistoryPlot({
   yFit: boolean;
   hideOther: boolean;
 }) {
-  return series.length === 0
-    ? <p className="text-[12px] text-ink-muted">No surviving lines match these filters.</p>
-    : <Profiler id="ownership-history" onRender={(id, phase, duration) => profileRender(id, phase, duration)}>
-      <TimelineArea data={plotted} series={series} shape={shape} stackMode={stackMode} values={values} height={280}
-        withBrush={withBrush} onBrushChange={onBrushChange} activeKeys={activeKeys} onToggleKey={onToggleKey} animate={animate} yFit={yFit} hideOther={hideOther}
-        valueLabel={values === "share" ? (reading === "period" ? "of that period's change" : "of credited lines") : "lines"} labelOf={labelOf} />
-    </Profiler>;
+  const unit = readingUnit(reading);
+  const rateSeries = useMemo(
+    () => reading === "withRate" ? series.map((item) => ({ ...item, key: rateKey(item.key) })) : null,
+    [reading, series],
+  );
+  if (series.length === 0) return <p className="text-[12px] text-ink-muted">No surviving lines match these filters.</p>;
+  const valueLabel = values === "share"
+    ? (isCumulative(reading) ? "of credited lines" : "of that period's change")
+    : unit === "rate" ? `lines per ${span}` : "lines";
+  return <Profiler id="ownership-history" onRender={(id, phase, duration) => profileRender(id, phase, duration)}>
+    <TimelineArea data={plotted} series={series} shape={shape} stackMode={stackMode} values={values} height={280} unit={unit}
+      withBrush={withBrush} onBrushChange={onBrushChange} activeKeys={activeKeys} onToggleKey={onToggleKey} animate={animate} yFit={yFit} hideOther={hideOther}
+      valueLabel={valueLabel} labelOf={labelOf} />
+    {rateSeries ? (
+      <div className="mt-2 border-t border-hairline pt-2">
+        <p className="mb-1 text-[11px] text-ink-muted">Trend · average lines gained or lost per {span}</p>
+        <TimelineArea data={plotted} series={rateSeries} shape="line" stackMode={stackMode} values={values} height={RATE_HEIGHT} unit="rate"
+          activeKeys={activeKeys && new Set([...activeKeys].map(rateKey))} onToggleKey={(key) => onToggleKey(key.slice("rate:".length))}
+          animate={animate} hideOther={hideOther} valueLabel={values === "share" ? "of that period's change" : `lines per ${span}`} labelOf={labelOf} />
+      </div>
+    ) : null}
+  </Profiler>;
 });
 
 /**
@@ -156,12 +192,16 @@ export function OwnershipHistoryChart({ histories, selectedLogins, repositories,
   const [hideOther, setHideOther] = useState(() => storedChoice("github-monitor.ownership.hideOther", ["true", "false"], "false") === "true");
   const [yAxis, setYAxis] = useState<"full" | "fit">(() => storedChoice("github-monitor.ownership.yAxis", ["full", "fit"], "full"));
   const [repoLabel, setRepoLabel] = useState<"full" | "name">(() => storedChoice("github-monitor.ownership.repoLabel", ["full", "name"], "full"));
-  const [reading, setReading] = useState<OwnershipReading>(() => storedTimeline().reading);
+  const [reading, setReading] = useState<Aggregation>(() => storedTimeline().reading);
+  const [rateWindow, setRateWindow] = useState(() => {
+    const n = Number(localStorage.getItem("github-monitor.ownership.rateWindow"));
+    return Number.isInteger(n) && n >= RATE_WINDOW.min && n <= RATE_WINDOW.max ? n : RATE_WINDOW.initial;
+  });
   const [period, setPeriod] = useState<OwnershipPeriod>(() => storedTimeline().period);
   const [activeKeys, setActiveKeys] = useState<Set<string>>(() => new Set());
   const [zoom, setZoom] = useState<{ from: number; to: number } | null>(null);
   const [plotRef, width] = useWidth<HTMLDivElement>();
-  const chooseReading = useCallback((value: OwnershipReading) => remember("github-monitor.ownership.reading", value, setReading), []);
+  const chooseReading = useCallback((value: Aggregation) => remember("github-monitor.ownership.reading", value, setReading), []);
   const choosePeriod = useCallback((value: OwnershipPeriod) => { setZoom(null); remember("github-monitor.ownership.period", value, setPeriod); }, []);
   const toggleKey = useCallback((key: string) => setActiveKeys((prev) => {
     if (prev.size === 0) return new Set([key]);
@@ -173,6 +213,7 @@ export function OwnershipHistoryChart({ histories, selectedLogins, repositories,
   const deferredSplit = useDeferredValue(split);
   const deferredLimit = useDeferredValue(seriesLimit);
   const deferredReading = useDeferredValue(reading);
+  const deferredWindow = useDeferredValue(rateWindow);
   const deferredPeriod = useDeferredValue(period);
   const deferredShape = useDeferredValue(shape);
   const deferredStack = useDeferredValue(stackMode);
@@ -193,10 +234,16 @@ export function OwnershipHistoryChart({ histories, selectedLogins, repositories,
     [histories, identity, selection, deferredSplit, deferredLimit, repoNames],
   );
   const keys = useMemo(() => series.map((item) => item.key), [series]);
-  // Exact periods for the table, export and lookup.
+  // Exact periods for the table, export and lookup. Worked out over all history
+  // and cut to the page's period afterwards, so a trend starts already warmed up.
   const fullRows = useMemo(
-    () => measure("ownership:buckets", () => ownershipHistoryBuckets(data, keys, deferredPeriod, deferredReading)),
-    [data, keys, deferredPeriod, deferredReading],
+    () => measure("ownership:buckets", () => ownershipReadingRows(data, keys, deferredPeriod, { aggregation: deferredReading, window: deferredWindow })),
+    [data, keys, deferredPeriod, deferredReading, deferredWindow],
+  );
+  /** The trend under "Both" rides in the same rows, so coarsening has to carry it. */
+  const plotKeys = useMemo(
+    () => deferredReading === "withRate" ? [...keys, ...keys.map(rateKey)] : keys,
+    [keys, deferredReading],
   );
   // The page period, applied after bucketing so a per-period reading keeps each
   // period's real change instead of measuring the first one from zero.
@@ -217,12 +264,20 @@ export function OwnershipHistoryChart({ histories, selectedLogins, repositories,
   );
   const budget = plotBudget(width, deferredShape);
   const plot = useMemo(
-    () => measure("ownership:plot", () => coarsenPlotRows(visibleRows, keys, budget, deferredReading)),
-    [visibleRows, keys, budget, deferredReading],
+    // Changes sum across a coarse point; levels and averages keep the last value.
+    () => measure("ownership:plot", () => coarsenPlotRows(visibleRows, plotKeys, budget, deferredReading === "period" ? "period" : "cumulative")),
+    [visibleRows, plotKeys, budget, deferredReading],
   );
-  const plotStale = deferredSplit !== split || deferredLimit !== seriesLimit || deferredReading !== reading
+  const plotStale = deferredSplit !== split || deferredLimit !== seriesLimit || deferredReading !== reading || deferredWindow !== rateWindow
     || deferredPeriod !== period || deferredShape !== shape || deferredStack !== stackMode || deferredValues !== values;
   const singleSeries = split === "total";
+  /** Change and growth go both ways and do not add up across series, so they overlay as totals. */
+  const signedReading = isSignedReading(reading);
+  const drawStack = isSignedReading(deferredReading) ? "overlaid" : deferredStack;
+  const drawValues = isSignedReading(deferredReading) ? "total" : deferredValues;
+  const unit = readingUnit(reading);
+  const cellText = (n: number) =>
+    unit === "percent" ? `${n > 0 ? "+" : ""}${full(Math.round(n))}%` : unit === "rate" ? (Math.round(n * 10) / 10).toLocaleString() : full(n);
   const waiting = histories.every((h) => h.days.length === 0);
   const changed = hideOther || yAxis !== "full" || repoLabel !== "full" || shape !== "area" || split !== "people" || seriesLimit !== "8" || stackMode !== "stacked" || values !== "total" || reading !== "cumulative" || period !== "day";
   const periodLabel = useCallback((week: number) => deferredPeriod === "day" ? formatDate(week * 1000) : bucketLabel(week, deferredPeriod), [deferredPeriod]);
@@ -250,7 +305,7 @@ export function OwnershipHistoryChart({ histories, selectedLogins, repositories,
   // refresh would replay the transition over and over. Dense plots never animate.
   const viewKey = [
     waiting || series.length === 0 ? "empty" : "ready", deferredShape, deferredSplit, deferredLimit, deferredStack,
-    deferredValues, deferredReading, deferredPeriod, zoom?.from, zoom?.to, fromMs, toMs, yAxis, hideOther, selectedLogins.join("\0"),
+    deferredValues, deferredReading, deferredWindow, deferredPeriod, zoom?.from, zoom?.to, fromMs, toMs, yAxis, hideOther, selectedLogins.join("\0"),
     repositories.map((r) => r.id).join(","),
   ].join("|");
   // Held for the length of Recharts' animation, so a re-render moments after the
@@ -261,12 +316,19 @@ export function OwnershipHistoryChart({ histories, selectedLogins, repositories,
     && plot.rows.length * Math.max(1, series.length) <= MAX_ANIMATED_MARKS;
   return (
     <ChartCard title="Ownership over time" loading={loading || plotStale || waiting}
-      subtitle={`Credited lines on the default branch. ${historyCaption(reading, period)} Co-authors who are different people each receive full credit, so stacked people can exceed surviving lines.`}
+      subtitle={`Credited lines on the default branch. ${historyCaption(reading, period, rateWindow)} Co-authors who are different people each receive full credit, so stacked people can exceed surviving lines.`}
       titleAfter={
         <FilterPopover active={changed} width={356}>
         <LabeledControl label="Reading">
           <Segmented ariaLabel="Ownership reading" variant="bare" stretch value={reading} options={HISTORY_READINGS} onChange={chooseReading} />
         </LabeledControl>
+        {usesWindow(reading) ? (
+          <LabeledControl label="Window">
+            <Slider ariaLabel="Trend window" min={RATE_WINDOW.min} max={RATE_WINDOW.max} value={rateWindow}
+              format={(n) => windowShort(n, period)}
+              onChange={(value) => remember("github-monitor.ownership.rateWindow", value, setRateWindow)} />
+          </LabeledControl>
+        ) : null}
         <LabeledControl label="Period">
           <Segmented ariaLabel="Aggregation period" variant="bare" stretch value={period} options={HISTORY_PERIODS} onChange={choosePeriod} />
         </LabeledControl>
@@ -287,8 +349,8 @@ export function OwnershipHistoryChart({ histories, selectedLogins, repositories,
           onChange={(value) => remember("github-monitor.ownership.hideOther", value, setHideOther)}
           label={<span className="text-ink-secondary" title="Other stays in every share and total; it is only not drawn">Hide Other</span>} />
         {seriesLimit === "all" && !singleSeries ? <p className="px-0.5 text-[11px] text-ink-muted">Every series is drawn. Past eight the colours repeat — the legend and tooltip still name each one.</p> : null}
-        <Segmented ariaLabel="Stacking" stretch value={stackMode} options={HISTORY_STACKS} disabled={singleSeries} onChange={(value) => remember("github-monitor.ownership.stackMode", value, setStackMode)} />
-        <Segmented ariaLabel="Values" stretch value={values} options={HISTORY_VALUES} disabled={singleSeries} onChange={(value) => remember("github-monitor.ownership.valueMode", value, setValues)} />
+        <Segmented ariaLabel="Stacking" stretch value={signedReading ? "overlaid" : stackMode} options={HISTORY_STACKS} disabled={singleSeries || signedReading} onChange={(value) => remember("github-monitor.ownership.stackMode", value, setStackMode)} />
+        <Segmented ariaLabel="Values" stretch value={signedReading ? "total" : values} options={HISTORY_VALUES} disabled={singleSeries || signedReading} onChange={(value) => remember("github-monitor.ownership.valueMode", value, setValues)} />
         </FilterPopover>
       }
       table={series.length ? <DataTable rows={periodRows} rowKey={(row) => String(row.week)} maxHeight={420} initialSort={{ key: "day", dir: "asc" }} columns={[
@@ -297,7 +359,7 @@ export function OwnershipHistoryChart({ histories, selectedLogins, repositories,
           key: item.key,
           header: item.label,
           align: "right" as const,
-          render: (row: Record<string, number>) => full(row[item.key] ?? 0),
+          render: (row: Record<string, number>) => cellText(row[item.key] ?? 0),
           sortValue: (row: Record<string, number>) => row[item.key] ?? 0,
         })),
       ]} /> : undefined}>
@@ -307,13 +369,13 @@ export function OwnershipHistoryChart({ histories, selectedLogins, repositories,
             <Spinner /> Calculating ownership history…
           </div>
         ) : (
-          <HistoryPlot plotted={plot.rows} series={series} shape={deferredShape} stackMode={deferredStack} values={deferredValues}
-            reading={deferredReading} labelOf={plotLabel} withBrush={plot.rows.length > 1} onBrushChange={onBrushChange}
+          <HistoryPlot plotted={plot.rows} series={series} shape={deferredShape} stackMode={drawStack} values={drawValues}
+            reading={deferredReading} span={span} labelOf={plotLabel} withBrush={plot.rows.length > 1} onBrushChange={onBrushChange}
             activeKeys={activeKeys} onToggleKey={toggleKey} animate={animate} yFit={yAxis === "fit"} hideOther={hideOther} />
         )}
       </div>
       {(plot.factor > 1 || zoom || partial > 0) && <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
-        {plot.factor > 1 && <span role="note">Plotted at {plot.factor}-{span} resolution{deferredReading === "cumulative" ? ", each point the level at the end of its range" : ", each point the change across its range"}. Drag the handles below the chart to zoom in for {span} detail. The table lists every {span}.</span>}
+        {plot.factor > 1 && <span role="note">Plotted at {plot.factor}-{span} resolution{deferredReading === "period" ? ", each point the change across its range" : isCumulative(deferredReading) ? ", each point the level at the end of its range" : ", each point the value at the end of its range"}. Drag the handles below the chart to zoom in for {span} detail. The table lists every {span}.</span>}
         {zoom && <><span>Showing {periodLabel(zoom.from)} – {periodLabel(zoom.to)}.</span><Button variant="ghost" onClick={() => setZoom(null)}>Reset zoom</Button></>}
         {partial > 0 && <span>History for {full(partial)} {partial === 1 ? "repository is" : "repositories are"} still being recorded, so the latest day may change.</span>}
       </div>}

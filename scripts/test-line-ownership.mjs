@@ -396,6 +396,21 @@ try {
   assert.ok(lib.plotBudget(1000, "area") > lib.plotBudget(1000, "bar"));
   pass("period buckets, bounded plot rows with exact ranges and preserved per-period totals");
 
+  // Day 1 has no commits: it holds day 0's level, so its change is zero rather than skipped.
+  const gappy = [{ week: 0, a: 5 }, { week: 2 * 86400, a: 9 }];
+  const trend = lib.ownershipReadingRows(gappy, ["a"], "day", { aggregation: "trend", window: 2 });
+  assert.deepEqual(trend.map((row) => row.a), [2.5, 2.5, 2], "the trend averages the change in every period, quiet ones included");
+  assert.deepEqual(trend.map((row) => row.week), [0, 86400, 2 * 86400]);
+  const both = lib.ownershipReadingRows(gappy, ["a"], "day", { aggregation: "withRate", window: 2 });
+  assert.deepEqual(both.map((row) => row.a), [5, 5, 9], "Both keeps the levels");
+  assert.deepEqual(both.map((row) => row[lib.rateKey("a")]), [2.5, 2.5, 2], "with the trend of the changes beside them");
+  assert.deepEqual(lib.ownershipReadingRows(gappy, ["a"], "day", { aggregation: "period", window: 2 }).map((row) => row.a), [5, 4],
+    "Each period is unchanged");
+  assert.deepEqual(lib.ownershipReadingRows(gappy, ["a"], "day", { aggregation: "growth", window: 2 }).map((row) => row.a), [0, -100, 0],
+    "growth is on the previous period's change");
+  assert.deepEqual(lib.ownershipReadingRows([], ["a"], "week", { aggregation: "trend", window: 2 }), []);
+  pass("rate readings over ownership history");
+
   const shareRows = [{ week: 0, a: 0.17, b: 0.04 }, { week: 1, a: 0.12, b: 0.06 }];
   assert.deepEqual(lib.fitAxis(shareRows, ["a", "b"], false, true), { domain: [0, 0.2], ticks: [0, 0.05, 0.1, 0.15, 0.2] }, "overlaid shares stretch to the largest one");
   assert.equal(lib.fitAxis([{ week: 0, a: 0.6, b: 0.4 }], ["a", "b"], true, true).domain[1], 1, "a full stack of shares stops at 100%");

@@ -1,4 +1,5 @@
-import { bucketStart, type Granularity } from "./agg/series";
+import { bucketNextStart, bucketStart, toRollingRate, type Granularity } from "./agg/series";
+import { applyReading, type Reading } from "./agg/reading";
 import { weekStart } from "./agg/weeks";
 import { CSV_FILE, JSON_FILE, saveTextFile } from "./saveFile";
 import {
@@ -250,6 +251,54 @@ export function ownershipHistoryBuckets(
     const previous = levels[index - 1];
     const next: Record<string, number> = { week: row.week };
     for (const key of keys) next[key] = (row[key] ?? 0) - (previous?.[key] ?? 0);
+    return next;
+  });
+}
+
+/** Where the trend under a running total is kept in a row: beside the levels,
+ * so the period window, zoom and plot coarsening treat both alike. */
+export const rateKey = (key: string) => `rate:${key}`;
+
+/**
+ * Rows for any of the shared readings. Cumulative and Each period are the
+ * levels and changes `ownershipHistoryBuckets` gives. The rest are worked out
+ * from the change in each period, filled out so that a period with no commits
+ * reads as no change rather than being skipped. "Both" (`withRate`) is the
+ * levels with the trend of the changes beside them under `rateKey`.
+ */
+export function ownershipReadingRows(
+  rows: ReadonlyArray<Record<string, number>>,
+  keys: readonly string[],
+  period: OwnershipPeriod,
+  reading: Reading,
+): Array<Record<string, number>> {
+  const { aggregation } = reading;
+  if (aggregation === "cumulative" || aggregation === "period") {
+    return ownershipHistoryBuckets(rows, keys, period, aggregation);
+  }
+  const levels = ownershipHistoryBuckets(rows, keys, period, "cumulative");
+  if (levels.length === 0) return [];
+  const align = (week: number) => (period === "day" ? Math.floor(week / 86_400) * 86_400 : week);
+  const byStart = new Map(levels.map((row) => [align(row.week), row] as const));
+  const last = align(levels[levels.length - 1].week);
+  const dense: Array<Record<string, number>> = [];
+  let held: Record<string, number> = {};
+  for (let start = align(levels[0].week); start <= last; start = bucketNextStart(start, period)) {
+    held = byStart.get(start) ?? held;
+    const row: Record<string, number> = { week: start };
+    for (const key of keys) row[key] = held[key] ?? 0;
+    dense.push(row);
+  }
+  const changes = dense.map((row, index) => {
+    const next: Record<string, number> = { week: row.week };
+    for (const key of keys) next[key] = row[key] - (dense[index - 1]?.[key] ?? 0);
+    return next;
+  });
+  if (aggregation !== "withRate") return applyReading(changes, [...keys], reading);
+  const rate = toRollingRate(changes, [...keys], reading.window);
+  return dense.map((row, index) => {
+    const next = { ...row };
+    for (const key of keys) next[rateKey(key)] = rate[index][key];
     return next;
   });
 }

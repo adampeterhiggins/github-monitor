@@ -4,10 +4,18 @@ import { codeFrequencyWeekly } from "../lib/db/queries";
 import { axisWeeksFor, formatDate } from "../lib/agg/weeks";
 import { PageShell } from "../components/PageShell";
 import { DivergingWeekly, RankedBars } from "../components/charts";
+import { ReadingChart, ReadingOptions, useReading } from "../components/ReadingChart";
 import { ChartCard, DataTable, StatTile, full } from "../components/ui";
+
+/** The diverging pair's order: additions first, as the bars draw them above. */
+const LINE_SERIES = [
+  { key: "additions", label: "Additions", slot: 0 },
+  { key: "deletions", label: "Deletions", slot: 1 },
+];
 
 export function CodeFrequency() {
   const scope = useScope();
+  const reading = useReading("code-frequency", "week");
 
   const weekly = useScopedQuery("code-frequency", scope, (db) =>
     codeFrequencyWeekly(db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek, scope.logins),
@@ -73,11 +81,14 @@ export function CodeFrequency() {
           }
           loading={weekly.isFetching}
           actions={
-            biggest.week ? (
-              <span className="mr-1 text-[12px] text-ink-secondary">
-                Largest week: {formatDate(biggest.week * 1000)}
-              </span>
-            ) : null
+            <>
+              {biggest.week ? (
+                <span className="mr-1 text-[12px] text-ink-secondary">
+                  Largest week: {formatDate(biggest.week * 1000)}
+                </span>
+              ) : null}
+              <ReadingOptions state={reading} />
+            </>
           }
           table={
             <DataTable
@@ -125,7 +136,16 @@ export function CodeFrequency() {
             />
           }
         >
-          <DivergingWeekly data={series} height={300} />
+          <ReadingChart
+            state={reading}
+            rows={series}
+            series={LINE_SERIES}
+            valueLabel="lines"
+            metricLabel="Lines"
+            height={300}
+          >
+            <DivergingWeekly data={series} height={300} />
+          </ReadingChart>
         </ChartCard>
 
         <ChartCard
