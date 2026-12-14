@@ -8,6 +8,7 @@ const TOKEN_KEY = "github_token";
 const LEGACY_ORG_KEY = "org";
 const ORGS_KEY = "orgs";
 const LOGIN_KEY = "github_login";
+const PAUSED_ORGS_KEY = "paused_orgs";
 
 /**
  * Scope names declared in src-tauri/capabilities/default.json. GUI apps launched
@@ -79,6 +80,28 @@ export async function setOrgs(orgs: readonly string[]): Promise<void> {
   await store.set(ORGS_KEY, normaliseOrgs(orgs));
   await store.delete(LEGACY_ORG_KEY);
   await store.save();
+}
+
+/**
+ * Lower-cased owners kept in the list, and in every page, but left out of syncs:
+ * their repositories keep the analytics already cached and are not asked for more.
+ */
+export async function getPausedOrgs(): Promise<string[]> {
+  const stored = await store.get<unknown>(PAUSED_ORGS_KEY);
+  if (!Array.isArray(stored)) return [];
+  return [...new Set(stored.filter((x): x is string => typeof x === "string").map((o) => o.trim().toLowerCase()))]
+    .filter(Boolean);
+}
+
+export async function setPausedOrgs(orgs: readonly string[]): Promise<void> {
+  await store.set(PAUSED_ORGS_KEY, [...new Set(orgs.map((o) => o.trim().toLowerCase()))].filter(Boolean));
+  await store.save();
+}
+
+/** The owners a sync lists and fetches: every owner that is not paused. */
+export function syncableOrgs(orgs: readonly string[], paused: readonly string[]): string[] {
+  const skip = new Set(paused.map((o) => o.toLowerCase()));
+  return orgs.filter((o) => !skip.has(o.toLowerCase()));
 }
 
 /**

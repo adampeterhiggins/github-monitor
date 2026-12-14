@@ -4,6 +4,7 @@ import { importTokenFromGhCli, normaliseOrgs, summariseScopes } from "../lib/aut
 import { GitHubClient } from "../lib/github/client";
 import { listOrgs } from "../lib/github/endpoints";
 import { Button, Callout, Card, Checkbox, Spinner } from "../components/ui";
+import { BackupRestoreCard } from "../components/BackupPanel";
 
 /** First-run: get a token, then pick the organisations and user accounts to analyse. */
 export function Setup() {
@@ -190,6 +191,12 @@ export function Setup() {
             ) : null}
           </Card>
         ) : null}
+
+        {orgs ? null : (
+          <div className="mt-3">
+            <BackupRestoreCard firstRun />
+          </div>
+        )}
       </div>
     </div>
   );

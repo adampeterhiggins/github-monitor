@@ -120,6 +120,9 @@ export async function migrate(db: Executor): Promise<void> {
   for (const stmt of splitStatements(SCHEMA_SQL)) await db.execute(stmt);
   const rows = await db.select<Array<{ value: string }>>("SELECT value FROM meta WHERE key = 'schema_version'");
   const previous = Number(rows[0]?.value ?? 0) || 0;
+  // A restored backup carries its settings in this table; they were applied
+  // before the restart, so it has nothing more to say.
+  await db.execute("DROP TABLE IF EXISTS backup_meta");
   for (const step of MIGRATIONS) {
     if (step.version <= previous) continue;
     await step.run(db);

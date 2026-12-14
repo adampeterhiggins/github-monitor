@@ -175,6 +175,7 @@ export function RepoSelectionPanel() {
   const bumpProbeStamp = useApp((s) => s.bumpProbeStamp);
 
   const orgs = useApp((s) => s.orgs);
+  const pausedOrgs = useApp((s) => s.pausedOrgs);
   const [query, setQuery] = useState("");
   const [showArchived, setShowArchived] = useState(false);
   const [filters, setFilters] = useState<RepoListFilters>(NO_FILTERS);
@@ -257,7 +258,10 @@ export function RepoSelectionPanel() {
     discoverAbort.current = controller;
     setNotice(null);
 
-    const candidates = repos.filter((r) => (showArchived ? true : r.archived === 0));
+    // Paused owners are not asked about: their repositories keep what is cached.
+    const candidates = repos.filter(
+      (r) => (showArchived ? true : r.archived === 0) && !pausedOrgs.includes(r.owner.toLowerCase()),
+    );
 
     try {
       const result = await discoverAuthorRepos({
@@ -308,7 +312,10 @@ export function RepoSelectionPanel() {
     preSyncAbort.current = controller;
     setNotice(null);
 
-    const candidates = repos.filter((r) => (showArchived ? true : r.archived === 0));
+    // Paused owners are not asked about: their repositories keep what is cached.
+    const candidates = repos.filter(
+      (r) => (showArchived ? true : r.archived === 0) && !pausedOrgs.includes(r.owner.toLowerCase()),
+    );
 
     try {
       const result = await runPreSync({

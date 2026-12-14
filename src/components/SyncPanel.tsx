@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useApp } from "../lib/state/app";
+import { useApp, useSyncableRepoIds, useSyncOrgs } from "../lib/state/app";
 import {
   ALL_ENDPOINTS,
   beginSync,
@@ -49,7 +49,8 @@ function storedEndpoints(): EndpointId[] {
 export function SyncPanel({ compact: compactView = false }: { compact?: boolean }) {
   const db = useApp((s) => s.db);
   const token = useApp((s) => s.token);
-  const orgs = useApp((s) => s.orgs);
+  const orgs = useSyncOrgs();
+  const pausedCount = useApp((s) => s.pausedOrgs.length);
   const sync = useApp((s) => s.sync);
   const syncing = useApp((s) => s.syncing);
   const setSync = useApp((s) => s.setSync);
@@ -60,7 +61,9 @@ export function SyncPanel({ compact: compactView = false }: { compact?: boolean 
   const [selectedEndpoints, setSelectedEndpoints] = useState<EndpointId[]>(storedEndpoints);
   const [fatal, setFatal] = useState<string | null>(null);
 
-  const selectedRepoIds = useApp((s) => s.selectedRepoIds);
+  // Repositories of paused owners stay selected for the pages, but no sync
+  // fetches them, so they are not counted as work either.
+  const selectedRepoIds = useSyncableRepoIds(useApp((s) => s.selectedRepoIds));
 
   // What a resume would actually do, so the offer can be specific rather than
   // asking the user to run a sync to find out.
@@ -121,7 +124,11 @@ export function SyncPanel({ compact: compactView = false }: { compact?: boolean 
       <CardHeader
         title="Sync"
         subtitle={
-          orgs.length ? `Pulling analytics for ${describeOrgs(orgs)} into the local cache` : "Choose an organisation first"
+          orgs.length
+            ? `Pulling analytics for ${describeOrgs(orgs)} into the local cache${pausedCount ? ` (${pausedCount} paused)` : ""}`
+            : pausedCount
+              ? "Syncing is paused for every organisation and user"
+              : "Choose an organisation first"
         }
         actions={
           syncing ? (

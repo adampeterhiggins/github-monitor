@@ -1,3 +1,4 @@
+mod backup;
 mod line_ownership;
 mod save_file;
 
@@ -13,7 +14,18 @@ pub fn run() {
             line_ownership::cancel_line_ownership,
             line_ownership::line_ownership_breakdown,
             save_file::save_text_file,
+            backup::backup_export_path,
+            backup::save_backup,
+            backup::open_backup,
+            backup::discard_backup,
+            backup::stage_restore,
         ])
+        // Before the page loads, so a staged restore is in place before the SQL
+        // plugin opens the database.
+        .setup(|app| {
+            backup::apply_pending_restore_for(app.handle());
+            Ok(())
+        })
         .plugin(tauri_plugin_opener::init())
         // Used only from Rust, by save_text_file: the page never chooses a path.
         .plugin(tauri_plugin_dialog::init())

@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { create } from "zustand";
 import type Database from "@tauri-apps/plugin-sql";
 import { getDb, getMeta } from "../db";
@@ -6,10 +7,13 @@ import { listRepos, setRepoSelection, type RepoRow } from "../db/queries";
 import {
   getLogin,
   getOrgs,
+  getPausedOrgs,
   getToken,
   normaliseOrgs,
+  syncableOrgs,
   setLogin as persistLogin,
   setOrgs as persistOrgs,
+  setPausedOrgs as persistPausedOrgs,
   setToken as persistToken,
 } from "../auth";
 import type { PeriodId } from "../agg/weeks";
@@ -37,6 +41,11 @@ interface AppState {
    * the order added. Which of the two each login is gets resolved at listing time.
    */
   orgs: string[];
+  /**
+   * Lower-cased owners whose syncing is paused. They stay in `orgs`, so their
+   * repositories and cached analytics stay visible; syncs simply leave them out.
+   */
+  pausedOrgs: string[];
   /** The authenticated user's own login, for "repositories I've committed in". */
   login: string | null;
   lastSyncAt: string | null;
@@ -94,6 +103,7 @@ interface AppState {
   setOrgs: (orgs: string[]) => Promise<void>;
   addOrg: (org: string) => Promise<void>;
   removeOrg: (org: string) => Promise<void>;
+  setOrgPaused: (org: string, paused: boolean) => Promise<void>;
   refreshRepos: () => Promise<void>;
   setSelectedRepos: (ids: number[]) => Promise<void>;
   toggleRepo: (id: number) => Promise<void>;
@@ -250,6 +260,7 @@ export const useApp = create<AppState>((set, get) => ({
 
   token: null,
   orgs: [],
+  pausedOrgs: [],
   login: null,
   lastSyncAt: null,
 
@@ -276,13 +287,14 @@ export const useApp = create<AppState>((set, get) => ({
     try {
       applyCurrentTheme();
       const db = await getDb();
-      const [token, orgs, login, lastSyncAt] = await Promise.all([
+      const [token, orgs, pausedOrgs, login, lastSyncAt] = await Promise.all([
         getToken(),
         getOrgs(),
+        getPausedOrgs(),
         getLogin(),
         getMeta(db, "last_sync_at"),
       ]);
-      set({ db, token, orgs, login, lastSyncAt, booted: true, bootError: null });
+      set({ db, token, orgs, pausedOrgs, login, lastSyncAt, booted: true, bootError: null });
       if (orgs.length) await get().refreshRepos();
     } catch (err) {
       set({ bootError: (err as Error)?.message ?? String(err), booted: true });
@@ -320,7 +332,9 @@ export const useApp = create<AppState>((set, get) => ({
     const kept = new Set(orgs.map((o) => o.toLowerCase()));
     const hiddenOrgs = get().hiddenOrgs.filter((o) => kept.has(o));
     writeStoredHiddenOrgs(hiddenOrgs);
-    set({ orgs, hiddenOrgs });
+    const pausedOrgs = get().pausedOrgs.filter((o) => kept.has(o));
+    if (pausedOrgs.length !== get().pausedOrgs.length) await persistPausedOrgs(pausedOrgs);
+    set({ orgs, hiddenOrgs, pausedOrgs });
     if (orgs.length) await get().refreshRepos();
     else set({ repos: [], selectedRepoIds: [] });
   },
@@ -329,6 +343,14 @@ export const useApp = create<AppState>((set, get) => ({
 
   removeOrg: async (org) =>
     get().setOrgs(get().orgs.filter((o) => o.toLowerCase() !== org.trim().toLowerCase())),
+
+  setOrgPaused: async (org, paused) => {
+    const key = org.trim().toLowerCase();
+    const rest = get().pausedOrgs.filter((o) => o !== key);
+    const pausedOrgs = paused ? [...rest, key] : rest;
+    await persistPausedOrgs(pausedOrgs);
+    set({ pausedOrgs });
+  },
 
   refreshRepos: async () => {
     const { db, orgs } = get();
@@ -460,3 +482,22 @@ export const useApp = create<AppState>((set, get) => ({
     set({ lastSyncAt: await getMeta(db, "last_sync_at") });
   },
 }));
+
+/** The owners a sync should list: every owner except the paused ones. */
+export function useSyncOrgs(): string[] {
+  const orgs = useApp((s) => s.orgs);
+  const paused = useApp((s) => s.pausedOrgs);
+  return useMemo(() => syncableOrgs(orgs, paused), [orgs, paused]);
+}
+
+/** `ids` without repositories whose owner is paused, which no sync will fetch. */
+export function useSyncableRepoIds(ids: readonly number[]): number[] {
+  const repos = useApp((s) => s.repos);
+  const paused = useApp((s) => s.pausedOrgs);
+  return useMemo(() => {
+    if (paused.length === 0) return [...ids];
+    const skip = new Set(paused);
+    const pausedIds = new Set(repos.filter((r) => skip.has(r.owner.toLowerCase())).map((r) => r.id));
+    return ids.filter((id) => !pausedIds.has(id));
+  }, [ids, repos, paused]);
+}
