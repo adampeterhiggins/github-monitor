@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useApp } from "./app";
+import { useApp, useSyncOrgs } from "./app";
 import { repoEndpointStatus } from "../db/queries";
 import type { SyncStatus } from "../db";
 import {
@@ -68,7 +68,9 @@ export function useRepoSync(
 ): RepoSyncController {
   const db = useApp((s) => s.db);
   const token = useApp((s) => s.token);
-  const orgs = useApp((s) => s.orgs);
+  const orgs = useSyncOrgs();
+  const repos = useApp((s) => s.repos);
+  const pausedOrgs = useApp((s) => s.pausedOrgs);
   const syncing = useApp((s) => s.syncing);
   const setSyncing = useApp((s) => s.setSyncing);
   const setSync = useApp((s) => s.setSync);
@@ -144,9 +146,18 @@ export function useRepoSync(
     return out;
   }, [statuses.data, repoIds, endpoints]);
 
+  // A paused owner is never listed, so a sync could not find its repositories.
+  const isPaused = useCallback(
+    (repoId: number) => {
+      const owner = repos.find((r) => r.id === repoId)?.owner.toLowerCase();
+      return owner != null && pausedOrgs.includes(owner);
+    },
+    [repos, pausedOrgs],
+  );
+
   const syncRepo = useCallback(
     async (repoId: number, mode: SyncMode) => {
-      if (!db || !token || !orgs.length || syncing) return;
+      if (!db || !token || !orgs.length || syncing || isPaused(repoId)) return;
       setActiveRepoId(repoId);
       setSyncing(true);
       try {
@@ -169,12 +180,12 @@ export function useRepoSync(
         setActiveRepoId(null);
       }
     },
-    [db, token, orgs, syncing, endpoints, setSyncing, setSync, reloadSyncTime, queryClient],
+    [db, token, orgs, syncing, isPaused, endpoints, setSyncing, setSync, reloadSyncTime, queryClient],
   );
 
   const retryPair = useCallback(
     async (repoId: number, endpoint: EndpointId) => {
-      if (!db || !token || !orgs.length || syncing) return;
+      if (!db || !token || !orgs.length || syncing || isPaused(repoId)) return;
       setActivePair(`${repoId}:${endpoint}`);
       setSyncing(true);
       try {
@@ -200,7 +211,7 @@ export function useRepoSync(
         setActivePair(null);
       }
     },
-    [db, token, orgs, syncing, setSyncing, setSync, reloadSyncTime, queryClient],
+    [db, token, orgs, syncing, isPaused, setSyncing, setSync, reloadSyncTime, queryClient],
   );
 
   return {

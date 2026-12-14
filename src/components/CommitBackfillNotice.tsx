@@ -1,15 +1,17 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useApp } from "../lib/state/app";
+import { useApp, useSyncableRepoIds, useSyncOrgs } from "../lib/state/app";
 import { commitLogBackfillRepoIds } from "../lib/db/queries";
 import { beginSync, cancelSync, finishSync, runSync } from "../lib/ingest/sync";
 import { Button, Callout, full } from "./ui";
 
 /** Refresh older daily log formats without repeating unrelated endpoints. */
-export function CommitBackfillNotice({ repoIds }: { repoIds: readonly number[] }) {
+export function CommitBackfillNotice({ repoIds: shown }: { repoIds: readonly number[] }) {
   const db = useApp((s) => s.db);
   const token = useApp((s) => s.token);
-  const orgs = useApp((s) => s.orgs);
+  const orgs = useSyncOrgs();
+  // A paused owner's repositories cannot be backfilled, so they are not offered.
+  const repoIds = useSyncableRepoIds(shown);
   const syncing = useApp((s) => s.syncing);
   const sync = useApp((s) => s.sync);
   const setSync = useApp((s) => s.setSync);

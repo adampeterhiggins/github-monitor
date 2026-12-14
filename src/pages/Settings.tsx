@@ -15,6 +15,7 @@ import { OwnershipMappingsPanel } from "../components/OwnershipMappingsPanel";
 import { UpdatePanel } from "../components/UpdatePanel";
 import { ThemeSettings } from "../components/ThemeSettings";
 import { PageShell } from "../components/PageShell";
+import { BackupExportCard, BackupRestoreCard } from "../components/BackupPanel";
 
 /**
  * Settings is split into subpages. While inside, the sidebar swaps its usual
@@ -30,6 +31,7 @@ export type SettingsSubId =
   | "contributor-mappings"
   | "organisation"
   | "cache"
+  | "backup"
   | "appearance"
   | "updates"
   | "about";
@@ -59,6 +61,7 @@ export const SETTINGS_GROUPS: ReadonlyArray<{
     items: [
       { id: "organisation", label: "Organisations & users" },
       { id: "cache", label: "Cache & sign-in" },
+      { id: "backup", label: "Backup & restore" },
     ],
   },
   {
@@ -137,6 +140,15 @@ export function Settings({ sub }: { sub: SettingsSubId }) {
           subtitle="The local analytics cache and the stored GitHub token"
         >
           <CacheCard />
+        </SubPage>
+      );
+    case "backup":
+      return (
+        <SubPage title="Backup & restore" subtitle="Move this app's data to another Mac, or keep a copy of it">
+          <div className="space-y-3">
+            <BackupExportCard />
+            <BackupRestoreCard />
+          </div>
         </SubPage>
       );
     case "appearance":
@@ -293,6 +305,8 @@ function OrganisationCard() {
   const syncing = useApp((s) => s.syncing);
   const addOrg = useApp((s) => s.addOrg);
   const removeOrg = useApp((s) => s.removeOrg);
+  const pausedOrgs = useApp((s) => s.pausedOrgs);
+  const setOrgPaused = useApp((s) => s.setOrgPaused);
   const queryClient = useQueryClient();
   const [orgInput, setOrgInput] = useState("");
   const [notice, setNotice] = useState<{ tone?: "critical"; text: string } | null>(null);
@@ -322,7 +336,7 @@ function OrganisationCard() {
     <Card>
       <CardHeader
         title="Organisations & users"
-        subtitle="Removing one hides its repositories but keeps its cache on disk. Other users' accounts show only their public repositories."
+        subtitle="Pausing one keeps its repositories and cached analytics in every page but leaves it out of syncs. Removing one hides its repositories but keeps its cache on disk. Other users' accounts show only their public repositories."
       />
       {notice ? (
         <div className="mb-3">
@@ -330,10 +344,34 @@ function OrganisationCard() {
         </div>
       ) : null}
       <ul className="mb-3 divide-y divide-hairline rounded-md border border-hairline">
-        {orgs.map((org) => (
+        {orgs.map((org) => {
+          const paused = pausedOrgs.includes(org.toLowerCase());
+          return (
           <li key={org} className="flex items-center gap-2 px-2.5 py-1.5 text-[12px]">
             <span className="min-w-0 flex-1 truncate font-medium text-ink">{org}</span>
+            {paused ? (
+              <span
+                className="rounded border border-hairline-strong px-1.5 py-px text-[11px] text-ink-muted"
+                title="Not synced. Its cached analytics stay in every page."
+              >
+                Sync paused
+              </span>
+            ) : null}
             <span className="tabular text-ink-muted">{full(repoCount(org))} repos</span>
+            <Button
+              variant="ghost"
+              disabled={syncing}
+              onClick={async () => {
+                await setOrgPaused(org, !paused);
+                setNotice({
+                  text: paused
+                    ? `Syncing resumed for ${org}. The next sync fetches it again.`
+                    : `Syncing paused for ${org}. Its cached analytics stay in every page, and syncs leave it out.`,
+                });
+              }}
+            >
+              {paused ? "Resume sync" : "Pause sync"}
+            </Button>
             <Button
               variant="ghost"
               // The last organisation cannot go: with none the app has nothing to
@@ -349,7 +387,8 @@ function OrganisationCard() {
               Remove
             </Button>
           </li>
-        ))}
+          );
+        })}
       </ul>
       <div className="flex gap-2">
         <input

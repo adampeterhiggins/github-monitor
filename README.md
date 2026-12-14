@@ -63,6 +63,29 @@ straight away, and removing one hides them while keeping their cached analytics
 on disk. Your own account includes its private repositories; another user's
 account lists only their public ones, since GitHub offers no more.
 
+**Pause sync** on an organisation or user keeps it in the list and its cached
+analytics in every page, but leaves it out of syncs, repository probes and
+backfills. Use it for an owner the token can no longer read: a sync stops when
+any owner's repositories cannot be listed, and pausing keeps the history
+without removing the owner.
+
+### Backup & restore
+
+**Settings & sync → Backup & restore** saves everything the app holds to one
+`.ghmbackup` file: a `VACUUM INTO` snapshot of the SQLite database (cached
+analytics, traffic history GitHub no longer serves, line ownership history,
+saved selections, contributor mappings) with a `backup_meta` table carrying the
+organisation list, paused owners, signed-in login and every `github-monitor.*`
+preference. The token goes in only when asked for. Cloned repositories under the
+cache directory are left out; line ownership fetches them again when it next
+syncs.
+
+Restoring is offered there and on the first-run screen. The file is checked and
+summarised before anything changes; confirming applies the settings, stages the
+snapshot as `github-monitor.db.restore` and relaunches, and the app swaps it in
+at startup before the database is opened. The replaced database is kept as
+`github-monitor.db.before-restore`. A backup from a newer schema is refused.
+
 ### Token scopes
 
 | Scope | Needed for |

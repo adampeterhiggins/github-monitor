@@ -6,7 +6,7 @@
 use tauri_plugin_dialog::DialogExt;
 
 /// A suggested file name: no directories, no hidden files, nothing empty.
-fn safe_name(name: &str) -> Result<String, String> {
+pub(crate) fn safe_name(name: &str) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty()
         || name.starts_with('.')

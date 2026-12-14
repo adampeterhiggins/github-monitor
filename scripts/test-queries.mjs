@@ -2118,5 +2118,41 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
   delete globalThis.__ghFetch;
 }
 
+/* ── Backup snapshots ──────────────────────────────────────────────────────── */
+
+/*
+ * A backup is the live database copied with `VACUUM INTO`, plus a backup_meta
+ * table. Restoring swaps the file in and the next launch migrates it, which must
+ * keep the data and drop the meta table.
+ */
+{
+  const dbIndex = await bundle("src/lib/db/index.ts", "backup-db.cjs");
+  const adapterFor = (db) => ({
+    select: async (sql, params = []) => db.prepare(sql).all(named(params)),
+    execute: async (sql, params = []) => {
+      db.prepare(sql).run(named(params));
+      return { rowsAffected: 0 };
+    },
+  });
+  const livePath = join(work, "live.db");
+  const snapshotPath = join(work, "snapshot.ghmbackup");
+  const live = new DatabaseSync(livePath);
+  live.exec("PRAGMA journal_mode = WAL");
+  await dbIndex.migrate(adapterFor(live));
+  live.prepare("INSERT INTO repos (id, owner, name, full_name) VALUES (1, 'o', 'a', 'o/a')").run();
+  await adapterFor(live).execute("VACUUM INTO $1", [snapshotPath]);
+  live.close();
+
+  const snapshot = new DatabaseSync(snapshotPath);
+  snapshot.exec("CREATE TABLE backup_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  snapshot.prepare("INSERT INTO backup_meta (key, value) VALUES ('format', '1')").run();
+  await dbIndex.migrate(adapterFor(snapshot));
+  T("a restored snapshot keeps its repositories",
+    snapshot.prepare("SELECT count(*) n FROM repos").get().n === 1);
+  T("a restored snapshot drops its backup metadata on first launch",
+    snapshot.prepare("SELECT count(*) n FROM sqlite_master WHERE name = 'backup_meta'").get().n === 0);
+  snapshot.close();
+}
+
 console.log(failures === 0 ? "\nAll query tests passed." : `\n${failures} test(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);
