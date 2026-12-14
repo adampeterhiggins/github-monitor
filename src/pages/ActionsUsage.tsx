@@ -4,6 +4,8 @@ import { actionsDaily, actionsSummary, workflowDurations } from "../lib/db/queri
 import { formatDate } from "../lib/agg/weeks";
 import { PageShell } from "../components/PageShell";
 import { DailyLines, RankedBars, StatusBar } from "../components/charts";
+import { ReadingChart, ReadingOptions, useReading } from "../components/ReadingChart";
+import { denseDays } from "../lib/agg/reading";
 import {
   Callout,
   Card,
@@ -15,8 +17,12 @@ import {
   full,
 } from "../components/ui";
 
+const RUN_SERIES = [{ key: "runs", label: "Runs", slot: 0 }];
+const MINUTE_SERIES = [{ key: "minutes", label: "Minutes", slot: 1 }];
+
 export function ActionsUsage() {
   const scope = useScope();
+  const reading = useReading("actions-runs", "day");
 
   const summary = useScopedQuery("actions-summary", scope, (db) =>
     actionsSummary(db, scope.repoIds, scope.fromIso, scope.toIso),
@@ -38,6 +44,11 @@ export function ActionsUsage() {
         minutes: Math.round(Number(d.total_ms) / 60_000),
       })),
     [daily.data],
+  );
+  /** Every day in range, quiet ones included, for the readings to run over. */
+  const dailyRows = useMemo(
+    () => denseDays(series, ["runs", "minutes"], scope.fromDay, scope.toDay),
+    [series, scope.fromDay, scope.toDay],
   );
 
   const byRepo = useMemo(() => {
@@ -110,6 +121,7 @@ export function ActionsUsage() {
           title="Runs over time"
           subtitle="Daily run count and elapsed minutes"
           loading={daily.isFetching}
+          actions={<ReadingOptions state={reading} />}
           table={
             <DataTable
               rows={series}
@@ -145,20 +157,30 @@ export function ActionsUsage() {
               rather than a second y-axis. */}
           <div className="flex flex-col gap-4">
             <div>
-              <p className="mb-1 text-[11px] text-ink-secondary">Runs per day</p>
-              <DailyLines
-                data={series}
-                series={[{ key: "runs", label: "Runs", slot: 0 }]}
+              <p className="mb-1 text-[11px] text-ink-secondary">Runs</p>
+              <ReadingChart
+                state={reading}
+                rows={dailyRows}
+                series={RUN_SERIES}
+                valueLabel="runs"
+                metricLabel="Runs"
                 height={180}
-              />
+              >
+                <DailyLines data={series} series={RUN_SERIES} height={180} />
+              </ReadingChart>
             </div>
             <div>
-              <p className="mb-1 text-[11px] text-ink-secondary">Elapsed minutes per day</p>
-              <DailyLines
-                data={series}
-                series={[{ key: "minutes", label: "Minutes", slot: 1 }]}
+              <p className="mb-1 text-[11px] text-ink-secondary">Elapsed minutes</p>
+              <ReadingChart
+                state={reading}
+                rows={dailyRows}
+                series={MINUTE_SERIES}
+                valueLabel="minutes"
+                metricLabel="Minutes"
                 height={180}
-              />
+              >
+                <DailyLines data={series} series={MINUTE_SERIES} height={180} />
+              </ReadingChart>
             </div>
           </div>
         </ChartCard>

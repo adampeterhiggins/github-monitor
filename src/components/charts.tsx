@@ -294,6 +294,7 @@ export function TimelineArea({
   values = "total",
   valueLabel,
   unit = "count",
+  showTotal = true,
   labelOf,
   activeKeys,
   onToggleKey,
@@ -350,6 +351,11 @@ export function TimelineArea({
    * because adding up growth rates means nothing.
    */
   unit?: "count" | "rate" | "percent";
+  /**
+   * Sum the series in the tooltip heading. Off when the series are different
+   * measures (views and clones, opened and merged) rather than parts of a whole.
+   */
+  showTotal?: boolean;
   /** Formats the x value for the tooltip heading. */
   labelOf: (week: number) => string;
   /** Empty means every series is shown. */
@@ -494,7 +500,7 @@ export function TimelineArea({
             <TooltipShell
               palette={palette}
               heading={`${labelOf(Number(row.week))}${
-                everyRow.length > 1 && unit !== "percent" ? ` · ${formatValue(total)} ${valueLabel}` : ""
+                showTotal && everyRow.length > 1 && unit !== "percent" ? ` · ${formatValue(total)} ${valueLabel}` : ""
               }`}
               rows={[
                 ...capped.map((r) => ({

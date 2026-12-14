@@ -5,7 +5,10 @@ import { PERIODS, WEEK_SECONDS, axisWeeksFor, formatDate } from "../lib/agg/week
 import { useApp } from "../lib/state/app";
 import { PageShell } from "../components/PageShell";
 import { RankedBars, WeeklyColumns } from "../components/charts";
+import { ReadingChart, ReadingOptions, useReading } from "../components/ReadingChart";
 import { Callout, Card, CardHeader, ChartCard, DataTable, StatTile, full } from "../components/ui";
+
+const ARRIVAL_SERIES = [{ key: "value", label: "Arrived", slot: 0 }];
 
 function weeksQuiet(lastWeek: number, toWeek: number): number {
   return Math.max(0, Math.round((toWeek - lastWeek) / WEEK_SECONDS));
@@ -15,6 +18,7 @@ export function Roster() {
   const scope = useScope();
   const period = useApp((s) => s.period);
   const periodLabel = PERIODS.find((p) => p.id === period)?.label ?? "the selected period";
+  const reading = useReading("arrivals", "week");
 
   const roster = useScopedQuery("roster", scope, (db) =>
     rosterRows(db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek, scope.logins),
@@ -82,6 +86,7 @@ export function Roster() {
           title="Arrivals"
           subtitle="People whose first commit in these repositories falls in that week"
           loading={roster.isFetching}
+          actions={<ReadingOptions state={reading} />}
           table={
             <DataTable
               rows={arrivals.filter((d) => d.value > 0)}
@@ -107,7 +112,16 @@ export function Roster() {
             />
           }
         >
-          <WeeklyColumns data={arrivals} metricLabel="arrived" height={240} />
+          <ReadingChart
+            state={reading}
+            rows={arrivals}
+            series={ARRIVAL_SERIES}
+            valueLabel="arrived"
+            metricLabel="Arrivals"
+            height={240}
+          >
+            <WeeklyColumns data={arrivals} metricLabel="arrived" height={240} />
+          </ReadingChart>
         </ChartCard>
 
         <ChartCard

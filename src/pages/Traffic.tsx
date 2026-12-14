@@ -11,10 +11,19 @@ import { buildStacks } from "../lib/agg/stacks";
 import { useApp } from "../lib/state/app";
 import { PageShell } from "../components/PageShell";
 import { DailyArea, RankedBars, StackedDailyArea } from "../components/charts";
+import { ReadingChart, ReadingOptions, useReading } from "../components/ReadingChart";
+import { denseDays } from "../lib/agg/reading";
 import { Callout, Card, CardHeader, ChartCard, DataTable, StatTile, full } from "../components/ui";
+
+const TRAFFIC_SERIES = [
+  { key: "views", label: "Views", slot: 0 },
+  { key: "clones", label: "Clones", slot: 1 },
+];
+const TRAFFIC_KEYS = TRAFFIC_SERIES.map((s) => s.key);
 
 export function Traffic() {
   const scope = useScope();
+  const reading = useReading("traffic", "day");
   const period = useApp((s) => s.period);
   const repos = useApp((s) => s.repos);
   const xAxisFilter = scope.xAxisOnly && period !== "all";
@@ -46,6 +55,12 @@ export function Traffic() {
     }
     return [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day));
   }, [daily.data]);
+  /**
+   * Every day from the first recorded one, quiet ones included, for the readings
+   * to run over. Not from the start of the range: before the first sync there is
+   * no record, which is not the same as no traffic.
+   */
+  const dailyRows = useMemo(() => denseDays(series, TRAFFIC_KEYS), [series]);
 
   const referrerStacks = useMemo(() => {
     const rows = referrerHistory.data ?? [];
@@ -119,6 +134,7 @@ export function Traffic() {
           title="Views and clones over time"
           subtitle="Daily totals across the selected repositories"
           loading={daily.isFetching}
+          actions={<ReadingOptions state={reading} />}
           table={
             <DataTable
               rows={series}
@@ -145,14 +161,16 @@ export function Traffic() {
             />
           }
         >
-          <DailyArea
-            data={series}
-            series={[
-              { key: "views", label: "Views", slot: 0 },
-              { key: "clones", label: "Clones", slot: 1 },
-            ]}
+          <ReadingChart
+            state={reading}
+            rows={dailyRows}
+            series={TRAFFIC_SERIES}
+            valueLabel="views and clones"
+            metricLabel="Views and clones"
             height={260}
-          />
+          >
+            <DailyArea data={series} series={TRAFFIC_SERIES} height={260} />
+          </ReadingChart>
         </ChartCard>
 
         <ChartCard

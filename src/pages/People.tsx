@@ -9,10 +9,12 @@ import {
   mergedPrDurations,
   pulseAuthors,
 } from "../lib/db/queries";
-import { PERIODS, formatDate, weekToDate } from "../lib/agg/weeks";
+import { PERIODS, axisWeeksFor, formatDate, weekToDate } from "../lib/agg/weeks";
 import { useApp } from "../lib/state/app";
 import { PageShell } from "../components/PageShell";
 import { RankedBars, WeeklyColumns } from "../components/charts";
+import { ReadingChart, ReadingOptions, useReading } from "../components/ReadingChart";
+import { denseWeeks } from "../lib/agg/reading";
 import {
   Callout,
   Card,
@@ -22,6 +24,8 @@ import {
   StatTile,
   full,
 } from "../components/ui";
+
+const COMMIT_SERIES = [{ key: "value", label: "Commits", slot: 0 }];
 
 function hoursLabel(h: number): string {
   if (h <= 0) return "—";
@@ -41,6 +45,7 @@ export function People() {
   const scope = useScope();
   const period = useApp((s) => s.period);
   const periodLabel = PERIODS.find((p) => p.id === period)?.label ?? "the selected period";
+  const reading = useReading("person-commits", "week");
 
   const people = useScopedQuery("people-list", scope, (db) =>
     listContributors(db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek),
@@ -126,6 +131,16 @@ export function People() {
   const weekSeries = useMemo(
     () => (weekly.data ?? []).map((r) => ({ week: r.week, value: Number(r.commits) })),
     [weekly.data],
+  );
+  /** Every week in range, quiet ones included, for the readings to run over. */
+  const weekRows = useMemo(
+    () =>
+      denseWeeks(
+        weekSeries,
+        ["value"],
+        axisWeeksFor(scope.range.fromWeek, scope.range.toWeek, weekSeries.map((r) => r.week)),
+      ),
+    [weekSeries, scope.range.fromWeek, scope.range.toWeek],
   );
 
   const leadTimes = useMemo(
@@ -268,6 +283,7 @@ export function People() {
                 title="Commits by week"
                 subtitle="In the selected repositories and period"
                 loading={weekly.isFetching}
+                actions={<ReadingOptions state={reading} />}
                 table={
                   <DataTable
                     rows={weekly.data ?? []}
@@ -306,7 +322,16 @@ export function People() {
                   />
                 }
               >
-                <WeeklyColumns data={weekSeries} metricLabel="commits" height={220} />
+                <ReadingChart
+                  state={reading}
+                  rows={weekRows}
+                  series={COMMIT_SERIES}
+                  valueLabel="commits"
+                  metricLabel="Commits"
+                  height={220}
+                >
+                  <WeeklyColumns data={weekSeries} metricLabel="commits" height={220} />
+                </ReadingChart>
               </ChartCard>
 
               <ChartCard

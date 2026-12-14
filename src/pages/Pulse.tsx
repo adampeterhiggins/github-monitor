@@ -13,7 +13,15 @@ import { PERIODS, formatDate } from "../lib/agg/weeks";
 import { useApp } from "../lib/state/app";
 import { PageShell } from "../components/PageShell";
 import { DailyLines, MergeScatter, RankedBars, StatusBar } from "../components/charts";
+import { ReadingChart, ReadingOptions, useReading } from "../components/ReadingChart";
+import { denseDays } from "../lib/agg/reading";
 import { Callout, Card, CardHeader, ChartCard, DataTable, StatTile, full } from "../components/ui";
+
+const PR_SERIES = [
+  { key: "opened", label: "Opened", slot: 0 },
+  { key: "merged", label: "Merged", slot: 1 },
+];
+const PR_KEYS = PR_SERIES.map((s) => s.key);
 
 /** Percentile from an unsorted sample; p in [0,1]. */
 function percentile(values: number[], p: number): number {
@@ -34,6 +42,7 @@ export function Pulse() {
   const scope = useScope();
   const period = useApp((s) => s.period);
   const periodLabel = PERIODS.find((p) => p.id === period)?.label ?? "the selected period";
+  const reading = useReading("pull-requests", "day");
 
   const summary = useScopedQuery("pulse-summary", scope, (db) =>
     pulseSummary(
@@ -80,6 +89,11 @@ export function Pulse() {
       merged: Number(r.merged),
     }));
   }, [daily.data]);
+  /** Every day in range, quiet ones included, for the readings to run over. */
+  const dailyRows = useMemo(
+    () => denseDays(dailySeries, PR_KEYS, scope.fromDay, scope.toDay),
+    [dailySeries, scope.fromDay, scope.toDay],
+  );
 
   const leadTimes = useMemo(
     () => (durations.data ?? []).map((d) => Number(d.hours)).filter((h) => Number.isFinite(h) && h >= 0),
@@ -194,6 +208,7 @@ export function Pulse() {
             title="Pull requests over time"
             subtitle="Opened and merged per day"
             loading={daily.isFetching}
+            actions={<ReadingOptions state={reading} />}
             table={
               <DataTable
                 rows={dailySeries}
@@ -225,14 +240,16 @@ export function Pulse() {
               />
             }
           >
-            <DailyLines
-              data={dailySeries}
-              series={[
-                { key: "opened", label: "Opened", slot: 0 },
-                { key: "merged", label: "Merged", slot: 1 },
-              ]}
+            <ReadingChart
+              state={reading}
+              rows={dailyRows}
+              series={PR_SERIES}
+              valueLabel="pull requests"
+              metricLabel="Pull requests"
               height={240}
-            />
+            >
+              <DailyLines data={dailySeries} series={PR_SERIES} height={240} />
+            </ReadingChart>
           </ChartCard>
 
           <Card>

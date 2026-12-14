@@ -58,6 +58,7 @@ const sync = await bundle("src/lib/ingest/sync.ts", "sync.cjs");
 const pulse = await bundle("src/lib/ingest/pulse.ts", "pulse.cjs");
 const stacks = await bundle("src/lib/agg/stacks.ts", "stacks.cjs");
 const series = await bundle("src/lib/agg/series.ts", "series.cjs");
+const reading = await bundle("src/lib/agg/reading.ts", "reading.cjs");
 const weeksLib = await bundle("src/lib/agg/weeks.ts", "weeks.cjs");
 const metrics = await bundle("src/lib/agg/metrics.ts", "metrics.cjs");
 const concentration = await bundle("src/lib/agg/concentration.ts", "concentration.cjs");
@@ -1594,6 +1595,14 @@ T(
   );
   T("a zero total does not invent a uniform split", concentration.allocateUnits([0, 0], 100).join(",") === "0,0");
   T("a zero weight stays zero", concentration.allocateUnits([10, 0], 7)[1] === 0);
+
+  const weeks = [new Map([["a", 9], ["b", 1]]), new Map(), new Map([["b", 10]])];
+  const rolled = concentration.rollingConcentration(weeks, 2);
+  T("rolling concentration pools the window before sharing",
+    rolled[1].top1 === 0.9 && rolled[2].top1 === 1 && rolled[2].contributors === 1, JSON.stringify(rolled));
+  T("a quiet week does not drag the pooled share to zero", rolled[1].total === 10);
+  const wide = concentration.rollingConcentration(weeks, 3)[2];
+  T("pooling over the window counts everyone in it", wide.top1 === 11 / 20 && wide.contributors === 2, JSON.stringify(wide));
 }
 
 /* ── Ownership matrix ─────────────────────────────────────────────────────── */
@@ -1993,6 +2002,30 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
     vals(growth, "a") === "0,0,100,-100,0,200", vals(growth, "a"));
   T("growth from a negative period keeps its direction",
     series.toGrowth([{ week: 0, n: -10 }, { week: 1, n: -5 }], ["n"])[1].n === 50);
+}
+
+/* ── Readings on other charts ────────────────────────────────────────────── */
+{
+  const day = (d) => Math.floor(Date.parse(`${d}T00:00:00Z`) / 1000);
+  const rows = [
+    { day: "2026-03-02", views: 4, clones: 1 },
+    { day: "2026-03-05", views: 2, clones: 0 },
+  ];
+  const dense = reading.denseDays(rows, ["views", "clones"]);
+  T("dense days fill the quiet days between with zeros",
+    dense.map((r) => r.views).join(",") === "4,0,0,2", JSON.stringify(dense));
+  T("dense days are keyed by the day's start", dense[1].week === day("2026-03-03"));
+  const bounded = reading.denseDays(rows, ["views"], "2026-03-01", "2026-03-03");
+  T("bounds pad before the first row and drop days after the last",
+    bounded.map((r) => r.views).join(",") === "0,4,0", JSON.stringify(bounded));
+  T("no rows and no bounds is nothing to draw", reading.denseDays([], ["views"]).length === 0);
+  const weeks = reading.denseWeeks([{ week: 7, value: 3 }], ["value"], [0, 7, 14]);
+  T("dense weeks follow the axis", weeks.map((r) => r.value).join(",") === "0,3,0");
+  const r = { aggregation: "trend", window: 2 };
+  T("a reading applies its window",
+    reading.applyReading(dense, ["views"], r).map((x) => x.views).join(",") === "2,2,0,1");
+  T("each period leaves the rows alone",
+    reading.applyReading(dense, ["views"], { aggregation: "period", window: 2 }) === dense);
 }
 
 /* ── Commit history, against a fake GitHub ────────────────────────────────── */
