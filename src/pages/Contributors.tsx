@@ -23,6 +23,7 @@ import {
   commitDailyByLoginRepo,
   commitDailyByRepo,
   commitDailyTotals,
+  commitDailyRepoBreakdown,
   contributorRepoBreakdown,
   contributorRepoIds,
   contributorWeekBounds,
@@ -63,6 +64,7 @@ import {
   weekStart,
 } from "../lib/agg/weeks";
 import { CommitBackfillNotice } from "../components/CommitBackfillNotice";
+import { PrOnlyNote, PrOnlyToggle } from "../components/PrOnlyFilter";
 import { PageShell } from "../components/PageShell";
 import { Sparkline, TimelineArea, type TimelineShape } from "../components/charts";
 import {
@@ -237,7 +239,7 @@ interface ContributorCard {
 export function Contributors() {
   const scope = useScope();
   const period = useApp((s) => s.period);
-  const [onlyPrCommits, setOnlyPrCommits] = useState(() => localStorage.getItem("github-monitor.onlyPrCommits") === "true");
+  const onlyPrCommits = useApp((s) => s.prOnly);
   const metric = useApp((s) => s.metric);
   const setMetric = useApp((s) => s.setMetric);
   const setPeriod = useApp((s) => s.setPeriod);
@@ -323,20 +325,16 @@ export function Contributors() {
   const drawValues: ValueMode = signedReading ? "total" : valueMode;
   const unit: "count" | "rate" | "percent" = aggregation === "growth" ? "percent" : aggregation === "trend" || aggregation === "change" ? "rate" : "count";
   /**
-   * Per day reads the commit log rather than the weekly stats, and that log has
-   * no line counts — so for a line metric the day falls back to weeks, and the
-   * option says so by being unavailable. The reading is untouched: a cumulative
-   * day and a day on its own both need that log. PR-only counts also read this
-   * source, then roll up to the chosen bucket size.
+   * Per day reads the commit log rather than the weekly stats, for every metric:
+   * the log carries each commit's line counts as well as its credited accounts.
+   * The reading is untouched: a cumulative day and a day on its own both need
+   * that log. PR-only counts also read this source, for every metric, then roll
+   * up to the chosen bucket size.
    */
-  const prOnly = onlyPrCommits && metric === "commits";
-  const daily = (bucket === "day" || prOnly) && metric === "commits";
-  const granularity: Granularity = bucket === "day" && !daily ? "week" : bucket;
+  const prOnly = onlyPrCommits;
+  const daily = bucket === "day" || prOnly;
+  const granularity: Granularity = bucket;
   const stepped = cumulative && granularity === "day";
-  const granularityOptions = useMemo(
-    () => GRANULARITIES.map((o) => (o.value === "day" ? { ...o, disabled: metric !== "commits" } : o)),
-    [metric],
-  );
 
   /** Stable across renders of the options panel. The two choices persist apart,
    * so picking a running total no longer forgets the bucket size under it. */
@@ -721,7 +719,7 @@ export function Contributors() {
     return out;
   }, [perLogin.data]);
 
-  /** lowercased login -> day -> commits, for the cards' daily charts. */
+  /** lowercased login -> day -> row, for the cards' daily charts. */
   const dailyByLoginMap = useMemo(() => {
     const out = new Map<string, Map<number, ContributorWeekRow>>();
     for (const row of dailyByLogin.data ?? []) {
@@ -958,13 +956,6 @@ export function Contributors() {
   const readingChanged = aggregation !== "period" || bucket !== "week";
   const viewChanged = breakdown !== "none" || shape !== "bar" || readingChanged || yAxis !== "full" || hideOther;
 
-  const dayFallbackNote =
-    bucket === "day" && !daily ? (
-      <p className="px-0.5 text-[11px] text-ink-muted">
-        Day counts commits only, so {metricLabel(metric).toLowerCase()} are shown per week.
-      </p>
-    ) : null;
-
   /** Reading and bucket size, shared by the headline chart and an expanded card. */
   const timelineReading = (
     <>
@@ -1000,10 +991,9 @@ export function Contributors() {
           stretch
           value={bucket}
           onChange={chooseGranularity}
-          options={granularityOptions}
+          options={GRANULARITIES}
         />
       </LabeledControl>
-      {dayFallbackNote}
     </>
   );
 
@@ -1187,12 +1177,7 @@ export function Contributors() {
       }
       filterExtra={
         <>
-          <Checkbox
-            checked={prOnly}
-            disabled={metric !== "commits"}
-            onChange={(value) => persist("github-monitor.onlyPrCommits", value, setOnlyPrCommits)}
-            label="PR commits only"
-          />
+          <PrOnlyToggle />
           <Dropdown label={`Contributions: ${metricLabel(metric)}`} width={180} align="left">
             {(close) => (
               <div className="py-1">
@@ -1216,7 +1201,7 @@ export function Contributors() {
     >
       <div className="flex flex-col gap-4">
         <CommitBackfillNotice repoIds={scope.repoIds} />
-        {prOnly ? <p className="text-[12px] text-ink-secondary">Only commits introduced through a merged PR are counted. Backfill existing history to include older commits. Line statistics are unavailable for this filter.</p> : null}
+        <PrOnlyNote />
         <ChartCard
           title={`${metricLabel(metric)} over time`}
           subtitle={
@@ -1414,12 +1399,11 @@ export function Contributors() {
                   options={CARD_SPLITS}
                 />
                 <Button
-                  disabled={prOnly}
-                  variant={showNumbers && !prOnly ? "primary" : "default"}
+                  variant={showNumbers ? "primary" : "default"}
                   onClick={() => setShowNumbers((v) => !v)}
                   title="Show the repository breakdown under every chart"
                 >
-                  {showNumbers && !prOnly ? "Hide numbers" : "Numbers"}
+                  {showNumbers ? "Hide numbers" : "Numbers"}
                 </Button>
               </div>
             </div>
@@ -1437,8 +1421,8 @@ export function Contributors() {
                     yMin={sharedScale ? cardCharts.floor : undefined}
                     repoCount={repos.length}
                     view={cardView}
-                    showNumbers={showNumbers && !prOnly}
-                    showLines={!prOnly}
+                    showNumbers={showNumbers}
+                    prOnly={prOnly}
                     span={spanByLogin.get(c.login.toLowerCase()) ?? null}
                     theirRepoIds={reposByLogin.get(c.login.toLowerCase()) ?? NO_REPO_IDS}
                     onSetPeriod={setPeriod}
@@ -1513,7 +1497,7 @@ export function Contributors() {
                     ),
                     sortValue: (r) => r.net,
                   },
-                ] satisfies Column<ContributorCard>[]).filter((column) => !prOnly || column.key === "login" || column.key === "commits")}
+                ] satisfies Column<ContributorCard>[])}
               />
             </Card>
           </>
@@ -1538,7 +1522,7 @@ const ContributorCardView = memo(function ContributorCardView({
   repoCount,
   view,
   showNumbers,
-  showLines,
+  prOnly,
   span,
   theirRepoIds,
   onSetPeriod,
@@ -1571,7 +1555,8 @@ const ContributorCardView = memo(function ContributorCardView({
   };
   /** Set for every card at once, from the control above the grid. */
   showNumbers: boolean;
-  showLines: boolean;
+  /** Count only commits a PR introduced, as the card's chart and totals do. */
+  prOnly: boolean;
   /** The period covering this person's whole history, or null if they have none. */
   span: { from: number; to: number } | null;
   /** Every repository they have commits in, across the cache rather than the selection. */
@@ -1582,18 +1567,30 @@ const ContributorCardView = memo(function ContributorCardView({
   const scope = useScope();
   const [expanded, setExpanded] = useState(false);
 
+  /**
+   * The weekly stats know nothing of PRs, so PR-only reads the daily log over
+   * the same weeks: from the first one's Sunday to the last one's Saturday.
+   */
   const breakdown = useScopedQuery(
     `contrib-repos-${card.login}`,
     scope,
     (db) =>
-      contributorRepoBreakdown(
-        db,
-        card.login,
-        scope.repoIds,
-        scope.dataRange.fromWeek,
-        scope.dataRange.toWeek,
-      ),
-    { enabled: scope.ready && showNumbers, useDataRange: true },
+      prOnly
+        ? commitDailyRepoBreakdown(
+            db,
+            card.login,
+            scope.repoIds,
+            scope.dataRange.fromWeek,
+            scope.dataRange.toWeek + WEEK_SECONDS - DAY_SECONDS,
+          )
+        : contributorRepoBreakdown(
+            db,
+            card.login,
+            scope.repoIds,
+            scope.dataRange.fromWeek,
+            scope.dataRange.toWeek,
+          ),
+    { enabled: scope.ready && showNumbers, key: String(prOnly), useDataRange: true },
   );
 
   const menu = (
@@ -1708,10 +1705,8 @@ const ContributorCardView = memo(function ContributorCardView({
           <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 text-[12px] tabular">
             <span className="text-ink">{full(card.commits)} commits</span>
             {/* Delta cues wear status ink and are labelled, never color alone. */}
-            {showLines ? <>
-              <span style={{ color: "var(--delta-up)" }}>{full(card.additions)} ++</span>
-              <span style={{ color: "var(--delta-down)" }}>{full(card.deletions)} --</span>
-            </> : null}
+            <span style={{ color: "var(--delta-up)" }}>{full(card.additions)} ++</span>
+            <span style={{ color: "var(--delta-down)" }}>{full(card.deletions)} --</span>
           </div>
         </div>
 
@@ -1727,7 +1722,7 @@ const ContributorCardView = memo(function ContributorCardView({
       {expanded ? (
         <Modal
           title={card.login}
-          subtitle={`#${rank} · ${full(card.commits)} commits${showLines ? `, ${full(card.additions)} added and ${full(card.deletions)} deleted` : ""}`}
+          subtitle={`#${rank} · ${full(card.commits)} commits, ${full(card.additions)} added and ${full(card.deletions)} deleted`}
           titleAfter={
             <>
               <CardControls />

@@ -86,6 +86,11 @@ interface AppState {
   botPatterns: string[];
   /** Forks are hidden from repository lists and never enter the selection. */
   excludeForks: boolean;
+  /**
+   * Count only commits a merged PR introduced, on every page that can: they all
+   * read the daily commit log, the only source that knows which commits those are.
+   */
+  prOnly: boolean;
 
   theme: ThemeMode;
   /** Named palette. `default` is this app's built-in light/dark tokens. */
@@ -118,6 +123,7 @@ interface AppState {
   setBotPatterns: (patterns: string[]) => void;
   /** Resolves to the number of selected forks it removed. */
   setExcludeForks: (exclude: boolean) => Promise<number>;
+  setPrOnly: (prOnly: boolean) => void;
   setTheme: (theme: ThemeMode) => void;
   setThemeId: (themeId: string) => void;
   setSync: (progress: SyncProgress | null) => void;
@@ -132,6 +138,8 @@ const CUSTOM_RANGE_KEY = "github-monitor.customRange";
 const PERIOD_FILTER_VALUES_KEY = "github-monitor.periodFilterValues";
 const LOGINS_KEY = "github-monitor.logins";
 const EXCLUDE_FORKS_KEY = "github-monitor.excludeForks";
+/** The key Contributors used when the filter was its own, so the choice carries over. */
+const PR_ONLY_KEY = "github-monitor.onlyPrCommits";
 const HIDDEN_ORGS_KEY = "github-monitor.hiddenOrgs";
 
 function readStoredHiddenOrgs(): string[] {
@@ -149,6 +157,14 @@ function writeStoredHiddenOrgs(orgs: string[]): void {
     localStorage.setItem(HIDDEN_ORGS_KEY, JSON.stringify(orgs));
   } catch {
     // Blocked storage: the choice lasts for this session.
+  }
+}
+
+function readStoredPrOnly(): boolean {
+  try {
+    return localStorage.getItem(PR_ONLY_KEY) === "true";
+  } catch {
+    return false;
   }
 }
 
@@ -276,6 +292,7 @@ export const useApp = create<AppState>((set, get) => ({
   metric: "commits",
   botPatterns: readBotPatterns(),
   excludeForks: readStoredExcludeForks(),
+  prOnly: readStoredPrOnly(),
 
   theme: readStoredTheme(),
   themeId: readStoredThemeId(),
@@ -384,6 +401,15 @@ export const useApp = create<AppState>((set, get) => ({
     const hiddenOrgs = [...new Set(orgs.map((o) => o.toLowerCase()))];
     writeStoredHiddenOrgs(hiddenOrgs);
     set({ hiddenOrgs });
+  },
+
+  setPrOnly: (prOnly) => {
+    try {
+      localStorage.setItem(PR_ONLY_KEY, String(prOnly));
+    } catch {
+      // Blocked storage: the choice lasts for this session.
+    }
+    set({ prOnly });
   },
 
   setExcludeForks: async (exclude) => {

@@ -159,7 +159,10 @@ export async function writeCommitHistory(
   for (const commit of commits) {
     shas.push(commit.sha);
     if (commit.day == null) continue;
-    for (const login of commit.logins) rows.push([repoId, commit.sha, login, commit.day, commit.isPr == null ? null : Number(commit.isPr)]);
+    const isPr = commit.isPr == null ? null : Number(commit.isPr);
+    for (const login of commit.logins) {
+      rows.push([repoId, commit.sha, login, commit.day, isPr, commit.additions, commit.deletions]);
+    }
   }
 
   await withWriteLock(async () => {
@@ -170,7 +173,7 @@ export async function writeCommitHistory(
     }
     await bulkInsert(db, {
       table: "commit_log",
-      columns: ["repo_id", "sha", "login", "day", "is_pr"],
+      columns: ["repo_id", "sha", "login", "day", "is_pr", "additions", "deletions"],
       conflictColumns: ["repo_id", "sha", "login"],
       rows,
     });

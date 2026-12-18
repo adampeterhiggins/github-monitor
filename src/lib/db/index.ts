@@ -79,6 +79,15 @@ const MIGRATIONS: ReadonlyArray<{ version: number; run: (db: Executor) => Promis
       await addColumn(db, "commit_log", "is_pr", "INTEGER");
     },
   },
+  {
+    // Daily line counts. Existing rows keep NULL, and their repositories are
+    // already below COMMIT_LOG_FORMAT, so the next sync reads them again.
+    version: 11,
+    run: async (db) => {
+      await addColumn(db, "commit_log", "additions", "INTEGER");
+      await addColumn(db, "commit_log", "deletions", "INTEGER");
+    },
+  },
 ];
 
 /**

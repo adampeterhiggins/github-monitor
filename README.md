@@ -103,7 +103,7 @@ and the app says so rather than rendering blank charts.
 | Page | Source | Notes |
 |---|---|---|
 | Pulse | GraphQL PRs + issues | Derived — GitHub has no Pulse API. Adds size vs time-to-merge and open-PR age. |
-| Contributors | `stats/contributors`, GraphQL commit history | Stacked breakdowns, daily commits, and an optional PR-only commit filter |
+| Contributors | `stats/contributors`, GraphQL commit history | Stacked breakdowns, daily commits and line counts, and an optional PR-only commit filter |
 | Community | `community/profile` | Health score + checklist coverage matrix |
 | Traffic | `traffic/*` | 14-day GitHub limit; accumulates locally, including referrer share |
 | Commits | `stats/commit_activity`, `stats/contributors` | Day-level detail covers 52 weeks |
@@ -335,14 +335,35 @@ contributor card, which follows the same controls — offers:
 | Break down | None · By contributor · By repository |
 | Stacking | Stacked · Overlaid (when broken down) |
 
-With **Contributions: Commits**, enable **PR commits only** to exclude direct
-commits from the timeline, contributor totals and rankings, and repository chart
-splits. This works with every period and reading. The filter uses GitHub's
+**Day** works for every metric. It reads the default branch's commit history
+over GraphQL rather than the weekly stats: each commit's additions and
+deletions are credited in full to the git author and every co-author, which is
+how `stats/contributors` credits them, so seven days add up to that week.
+A database from before line counts were stored catches up by itself: the next
+sync that reads commits walks each outdated repository's whole history once,
+then goes back to incremental fetches. Repositories a sync skips, such as
+archived ones, are offered a **Backfill daily commits** button instead.
+
+Enable **PR commits only** to exclude direct commits from the timeline,
+contributor totals and rankings, and repository chart splits, for every
+contribution metric. This works with every period and reading. The filter uses GitHub's
 [`Commit.associatedPullRequests`](https://docs.github.com/en/graphql/reference/commits)
 field on default-branch history, including commits introduced by squash merges.
 It counts credited commits (including co-authors), rather than distinct PRs.
-Line statistics are unavailable with this filter; other contribution metrics use
-the existing weekly statistics.
+Additions, deletions and net lines count only those commits' lines, and so
+does each card's **Numbers** breakdown by repository.
+
+The same **PR commits only** setting applies on **Commits**, **Code frequency**
+and **People**, which switch from the weekly stats to the daily commit history
+while it is on. Weeks still run Sunday to Saturday, so they line up with the
+unfiltered views. On Commits, *Commits by day of week* then follows the
+contributor filter too and is not limited to the last 52 weeks. On Code
+frequency, a co-authored commit's lines count once unless the contributor filter
+splits them by person; commits GitHub could not attribute to an account are not
+in the history, so totals can sit below the unfiltered view. On People, merge
+times and PR counts are unchanged, since they already describe pull requests.
+**Ownership** keeps counting every commit: concentration measures how widely
+knowledge of the code is spread, and direct commits are part of that.
 
 Existing caches need **Backfill daily commits**, offered on Contributors and in
 Settings & sync. It re-reads the full default branch for repositories with an old

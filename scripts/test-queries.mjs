@@ -1844,6 +1844,11 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
     legacy.prepare("SELECT count(*) n FROM commit_log WHERE is_pr IS NULL").get().n === 2);
   await dbIndex.migrate(adapter);
   T("PR association migration is repeatable", legacy.prepare("SELECT count(*) n FROM commit_log").get().n === 2);
+  const lineColumns = legacy.prepare("PRAGMA table_info(commit_log)").all().map((column) => column.name);
+  T("line count migration adds both columns and leaves old rows unread",
+    lineColumns.includes("additions") && lineColumns.includes("deletions") &&
+      legacy.prepare("SELECT count(*) n FROM commit_log WHERE additions IS NULL AND deletions IS NULL").get().n === 2,
+    lineColumns.join(","));
   legacy.close();
 }
 
@@ -1861,8 +1866,10 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
   const D = 1745107200; // a Sunday 00:00 UTC
   const DAY = 86400;
   const iso = (secs) => new Date(secs * 1000).toISOString();
-  const commit = (sha, logins, secs, { merge = false, empty = false, pr = null } = {}) => credits.creditCommit({
+  const commit = (sha, logins, secs, { merge = false, empty = false, pr = null, lines = [10, 1] } = {}) => credits.creditCommit({
     oid: sha,
+    additions: lines?.[0],
+    deletions: lines?.[1],
     associatedPullRequests: pr == null ? null : { totalCount: pr ? 1 : 0 },
     authoredDate: iso(secs),
     changedFilesIfAvailable: empty ? 0 : 1,
@@ -1875,12 +1882,19 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
     commit("e1", ["claude"], D, { empty: true }).logins.length === 0);
   T("the git author and a resolved co-author are both credited, once each",
     commit("c1", ["Claude", "claude", "cursoragent"], D).logins.join(",") === "Claude,cursoragent");
+  T("a commit keeps its line counts",
+    commit("l1", ["claude"], D, { lines: [7, 3] }).additions === 7 &&
+      commit("l1", ["claude"], D, { lines: [7, 3] }).deletions === 3);
+  T("missing or invalid line counts are unknown, not zero",
+    commit("l2", ["claude"], D, { lines: null }).additions === null &&
+      commit("l3", ["claude"], D, { lines: [-1, Number.NaN] }).deletions === null &&
+      commit("l3", ["claude"], D, { lines: [-1, Number.NaN] }).additions === null);
 
   const kept = (sha, logins, secs, opts) => commit(sha, logins, secs, opts);
   await writers.writeCommitHistory(db, 1, [
     kept("a1", ["Claude"], D + 3600),
     kept("a2", ["claude", "Claude"], D + DAY - 1, { pr: false }),
-    kept("a3", ["claude", "cursoragent"], D + DAY, { pr: true }),
+    kept("a3", ["claude", "cursoragent"], D + DAY, { pr: true, lines: [100, 40] }),
     kept("a4", ["adampeterhiggins", "claude"], D + 2 * DAY + 60),
     kept("e1", ["claude"], D + 2 * DAY, { empty: true }),
     kept("n1", [null], D + 2 * DAY),
@@ -1916,7 +1930,10 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
   T("daily totals count commits per day",
     totals.map((r) => `${(r.week - D) / DAY}:${r.commits}`).join(",") === "0:2,1:3,2:1",
     JSON.stringify(totals));
-  T("daily rows carry no line counts", totals.every((r) => r.additions === 0 && r.deletions === 0));
+  // Day 1 is a2 (10/1), a3 once per co-author (100/40 each) and b1 (10/1).
+  T("daily totals sum line counts, crediting each co-author with the whole commit",
+    totals.map((r) => `${(r.week - D) / DAY}:${r.additions}/${r.deletions}`).join(",") === "0:20/2,1:210/81,2:10/1",
+    JSON.stringify(totals));
   T("the day window is inclusive at both ends",
     sum(await q.commitDailyTotals(db, IDS, D + DAY, D + DAY)) === 3);
   T("daily totals honour the repository selection", sum(await q.commitDailyTotals(db, [2], D, D + 6 * DAY)) === 1);
@@ -1928,6 +1945,9 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
     byLogin.filter((r) => r.login.toLowerCase() === "claude" && r.week === D).length === 1 &&
       sum(byLogin.filter((r) => r.login.toLowerCase() === "claude")) === 4,
     JSON.stringify(byLogin));
+  const cursorDay = byLogin.find((r) => r.login === "cursoragent" && r.week === D + DAY);
+  T("a co-author's daily lines are the commit's",
+    cursorDay?.additions === 100 && cursorDay?.deletions === 40, JSON.stringify(cursorDay));
   const byRepo = await q.commitDailyByRepo(db, IDS, D, D + 6 * DAY);
   T("daily rows split by repository with its name",
     byRepo.length === 4 && byRepo.every((r) => r.full_name.includes("/")) &&
@@ -1937,16 +1957,39 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
 
   const prTotals = await q.commitDailyTotals(db, IDS, D, D + 6 * DAY, null, true);
   T("PR-only totals exclude direct and unknown commits and credit both co-authors", sum(prTotals) === 2);
+  T("PR-only totals count only PR commits' lines, once per co-author",
+    prTotals.reduce((n, r) => n + r.additions, 0) === 200 && prTotals.reduce((n, r) => n + r.deletions, 0) === 80,
+    JSON.stringify(prTotals));
   T("PR-only queries respect user, repository and day filters",
     sum(await q.commitDailyTotals(db, IDS, D, D + 6 * DAY, ["CLAUDE"], true)) === 1 &&
     sum(await q.commitDailyTotals(db, [2], D, D + 6 * DAY, null, true)) === 0 &&
     sum(await q.commitDailyTotals(db, IDS, D, D, null, true)) === 0);
+  const prRepos = await q.commitDailyRepoBreakdown(db, "CURSORAGENT", IDS, D, D + 6 * DAY);
+  T("a PR-only repository breakdown counts one person's PR commits and lines per repository",
+    prRepos.length === 1 && prRepos[0].full_name.includes("/") && prRepos[0].commits === 1 &&
+      prRepos[0].additions === 100 && prRepos[0].deletions === 40,
+    JSON.stringify(prRepos));
+  T("a PR-only repository breakdown leaves out direct and unknown commits",
+    (await q.commitDailyRepoBreakdown(db, "claude", IDS, D, D + 6 * DAY)).reduce((n, r) => n + r.commits, 0) === 1 &&
+      (await q.commitDailyRepoBreakdown(db, "claude", IDS, D, D)).length === 0);
   for (const query of [q.commitDailyByLogin, q.commitDailyByRepo, q.commitDailyByLoginRepo]) {
     T(`${query.name} applies the PR filter`, sum(await query(db, IDS, D, D + 6 * DAY, null, true)) === 2);
   }
   T("direct and unknown associations remain distinct in storage",
     sqlite.prepare("SELECT is_pr FROM commit_log WHERE sha = 'a1'").get().is_pr === null &&
     sqlite.prepare("SELECT is_pr FROM commit_log WHERE sha = 'a2'").get().is_pr === 0);
+  sqlite.exec("UPDATE commit_log SET additions = NULL, deletions = NULL WHERE repo_id = 2");
+  const unread = await q.commitDailyTotals(db, [2], D, D + 6 * DAY);
+  T("rows from before line counts still count their commits and add no lines",
+    sum(unread) === 1 && unread.every((r) => r.additions === 0 && r.deletions === 0), JSON.stringify(unread));
+  sqlite.exec("UPDATE commit_log_state SET format = 3 WHERE repo_id = 2");
+  T("a log with PR associations but no line counts needs backfill",
+    (await q.commitLogBackfillRepoIds(db, [2])).join(",") === "2" &&
+      (await q.completeCommitLogRepoIds(db, [2])).length === 0);
+  await writers.writeCommitHistory(db, 2, [kept("b1", ["claude"], D + DAY + 5)].filter(Boolean), true);
+  T("a full walk fills the line counts and marks the log current",
+    (await q.commitDailyTotals(db, [2], D, D + 6 * DAY))[0]?.additions === 10 &&
+      (await q.commitLogBackfillRepoIds(db, [2])).length === 0);
   sqlite.exec("UPDATE commit_log_state SET format = 2 WHERE repo_id = 1");
   T("co-author format without PR associations still needs backfill",
     (await q.commitLogBackfillRepoIds(db, [1, 2])).join(",") === "1");
@@ -1984,6 +2027,83 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
     series.bucketLabel(D, "day") === "Sun, 20 Apr 2025", series.bucketLabel(D, "day"));
 
   sqlite.exec("DELETE FROM commit_log");
+}
+
+/* ── PR commits only, on the weekly pages ─────────────────────────────────── */
+
+/*
+ * Commits, Code frequency and People read the daily log when PR-only is on. Weeks
+ * must line up with the stats (Sunday keys, Saturday inclusive), direct and
+ * unknown commits must stay out, and Code frequency must count a co-authored
+ * commit's lines once unless it is split by person.
+ */
+{
+  const writers = await bundle("src/lib/ingest/writers.ts", "writers-pr.cjs");
+  const credits = await bundle("src/lib/ingest/commitCredits.ts", "credits-pr.cjs");
+  const D = 1745107200; // a Sunday 00:00 UTC
+  const DAY = 86400;
+  const c = (sha, logins, secs, pr, lines) => credits.creditCommit({
+    oid: sha,
+    authoredDate: new Date(secs * 1000).toISOString(),
+    changedFilesIfAvailable: 1,
+    additions: lines[0],
+    deletions: lines[1],
+    parents: { totalCount: 1 },
+    associatedPullRequests: pr == null ? null : { totalCount: pr ? 1 : 0 },
+    authors: { nodes: logins.map((login) => ({ user: { login } })) },
+  });
+  await writers.writeCommitHistory(db, 1, [
+    c("p1", ["ada", "claude"], D + DAY, true, [10, 2]),
+    c("d1", ["ada"], D + 2 * DAY, false, [100, 100]),
+    c("p2", ["ada"], D + 8 * DAY, true, [5, 1]),
+  ], true);
+  await writers.writeCommitHistory(db, 2, [
+    c("u1", ["claude"], D + 3 * DAY, null, [50, 50]),
+    c("p3", ["Claude"], D + 6 * DAY + 23 * 3600, true, [7, 0]),
+  ], true);
+  const fmt = (rows) => rows.map((r) => `${(r.week - D) / DAY}:${r.commits}:${r.additions}/${r.deletions}`).join(",");
+
+  const weekly = await q.prCommitWeeklyTotals(db, IDS, D, D + 7 * DAY);
+  T("PR-only weekly totals key weeks by Sunday and leave out direct and unknown commits",
+    fmt(weekly) === "0:3:27/4,7:1:5/1", JSON.stringify(weekly));
+  T("a PR-only week runs to the end of its Saturday",
+    fmt(await q.prCommitWeeklyTotals(db, IDS, D, D)) === "0:3:27/4");
+  T("PR-only weekly totals honour the contributor filter",
+    fmt(await q.prCommitWeeklyTotals(db, IDS, D, D + 7 * DAY, ["ADA"])) === "0:1:10/2,7:1:5/1");
+
+  const byLogin = await q.prCommitWeeklyByLogin(db, IDS, D, D + 7 * DAY);
+  const claude = byLogin.filter((r) => r.login.toLowerCase() === "claude");
+  T("PR-only weekly rows merge login casings per person",
+    claude.length === 1 && claude[0].commits === 2 && claude[0].additions === 17, JSON.stringify(byLogin));
+
+  const byRepo = await q.prCommitsByRepo(db, IDS, D, D + 7 * DAY);
+  T("PR-only repository totals count only PR commits",
+    byRepo.map((r) => `${r.id}:${r.commits}:${r.additions}`).join(",") === "1:3:25,2:1:7", JSON.stringify(byRepo));
+
+  const dow = await q.prCommitDayOfWeek(db, IDS, D, D + 7 * DAY);
+  T("PR-only day of week puts each commit on its UTC weekday",
+    dow.map((r) => `${r.dow}:${r.commits}`).join(",") === "1:3,6:1", JSON.stringify(dow));
+  T("PR-only day of week honours the contributor filter",
+    (await q.prCommitDayOfWeek(db, IDS, D, D + 7 * DAY, ["claude"])).map((r) => `${r.dow}:${r.commits}`).join(",") === "1:1,6:1");
+
+  const lines = (rows) => rows.map((r) => `${(r.week - D) / DAY}:${r.additions}/${r.deletions}`).join(",");
+  T("PR-only code frequency counts a co-authored commit's lines once",
+    lines(await q.prCodeFrequencyWeekly(db, IDS, D, D + 7 * DAY)) === "0:17/2,7:5/1");
+  T("PR-only code frequency filtered by person credits each of them",
+    lines(await q.prCodeFrequencyWeekly(db, IDS, D, D + 7 * DAY, ["ada"])) === "0:10/2,7:5/1" &&
+      lines(await q.prCodeFrequencyWeekly(db, IDS, D, D + 7 * DAY, ["ada", "claude"])) === "0:27/4,7:5/1");
+
+  const people = await q.prContributorList(db, IDS, D, D);
+  const ada = people.find((r) => r.login === "ada");
+  const cl = people.find((r) => r.login.toLowerCase() === "claude");
+  T("the PR-only contributor list counts the period and all time apart",
+    ada?.commits === 1 && ada?.commits_all === 2 && ada?.additions === 10 &&
+      cl?.commits === 2 && cl?.repos === 2 && people[0] === cl,
+    JSON.stringify(people));
+  T("the PR-only contributor list covers all time without a period",
+    (await q.prContributorList(db, IDS)).find((r) => r.login === "ada")?.commits === 2);
+
+  sqlite.exec("DELETE FROM commit_log; DELETE FROM commit_log_state");
 }
 
 /* ── Rate-of-change readings ─────────────────────────────────────────────── */
@@ -2046,6 +2166,8 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
     associatedPullRequests: { totalCount: oid === "a" ? 1 : 0 },
     authoredDate: "2026-01-02T00:00:00Z",
     changedFilesIfAvailable: 1,
+    additions: 5,
+    deletions: 2,
     parents: { totalCount: 1 },
     authors: { nodes: [{ user: { login } }] },
     ...extra,
@@ -2100,6 +2222,9 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
   T("history requests PR association and carries it into credited commits",
     bodies.every((body) => body.query.includes("associatedPullRequests(first: 1)")) &&
     listed.find((c) => c.sha === "a").isPr === true && listed.find((c) => c.sha === "c").isPr === false);
+  T("history requests line counts and carries them into credited commits",
+    bodies.every((body) => /\badditions\b/.test(body.query) && /\bdeletions\b/.test(body.query)) &&
+      listed.every((c) => c.additions === 5 && c.deletions === 2));
   T("an incremental walk passes the checkpoint, and a full walk passes none",
     bodies[0].variables.since === "2026-01-01T00:00:00.000Z" &&
       bodies.every((body) => String(body.query).includes("history(first: 50")));

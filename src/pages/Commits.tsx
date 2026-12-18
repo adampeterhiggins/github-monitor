@@ -1,6 +1,16 @@
 import { useMemo } from "react";
 import { useScope, useScopedQuery } from "../lib/hooks";
-import { commitActivityDaily, commitsByRepo, contributorWeeklyTotals } from "../lib/db/queries";
+import {
+  commitActivityDaily,
+  commitsByRepo,
+  contributorWeeklyTotals,
+  prCommitDayOfWeek,
+  prCommitsByRepo,
+  prCommitWeeklyTotals,
+} from "../lib/db/queries";
+import { useApp } from "../lib/state/app";
+import { CommitBackfillNotice } from "../components/CommitBackfillNotice";
+import { PrOnlyNote, PrOnlyToggle } from "../components/PrOnlyFilter";
 import { WEEK_SECONDS, axisWeeksFor, formatDate } from "../lib/agg/weeks";
 import { PageShell } from "../components/PageShell";
 import { GroupedColumns, RankedBars, WeeklyColumns } from "../components/charts";
@@ -14,18 +24,40 @@ const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Frid
 export function Commits() {
   const scope = useScope();
   const reading = useReading("commits", "week");
+  const prOnly = useApp((s) => s.prOnly);
+  const opts = { key: String(prOnly) };
 
-  const weekly = useScopedQuery("commits-weekly", scope, (db) =>
-    contributorWeeklyTotals(db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek, scope.logins),
+  // PR-only reads the daily log throughout: the weekly stats cannot tell PR commits apart.
+  const weekly = useScopedQuery(
+    "commits-weekly",
+    scope,
+    (db) =>
+      (prOnly ? prCommitWeeklyTotals : contributorWeeklyTotals)(
+        db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek, scope.logins,
+      ),
+    opts,
   );
 
-  // `commit_activity` has no contributor dimension, so this one stays unfiltered.
-  const daily = useScopedQuery("commits-daily", scope, (db) =>
-    commitActivityDaily(db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek),
+  // `commit_activity` has no contributor dimension, so this one stays unfiltered,
+  // unless PR-only reads the log, which has one.
+  const daily = useScopedQuery(
+    "commits-daily",
+    scope,
+    (db) =>
+      prOnly
+        ? prCommitDayOfWeek(db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek, scope.logins)
+        : commitActivityDaily(db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek),
+    opts,
   );
 
-  const byRepo = useScopedQuery("commits-by-repo", scope, (db) =>
-    commitsByRepo(db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek, scope.logins),
+  const byRepo = useScopedQuery(
+    "commits-by-repo",
+    scope,
+    (db) =>
+      (prOnly ? prCommitsByRepo : commitsByRepo)(
+        db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek, scope.logins,
+      ),
+    opts,
   );
 
   const axisWeeks = useMemo(
@@ -59,7 +91,7 @@ export function Commits() {
 
   // `commit_activity` only covers the last 52 weeks, unlike the contributor series.
   const dayDataTruncated =
-    scope.range.fromWeek < Math.floor(Date.now() / 1000) - 52 * WEEK_SECONDS;
+    !prOnly && scope.range.fromWeek < Math.floor(Date.now() / 1000) - 52 * WEEK_SECONDS;
 
   return (
     <PageShell
@@ -67,7 +99,8 @@ export function Commits() {
       subtitle={`Commit volume across ${full(scope.repoIds.length)} ${
         scope.repoIds.length === 1 ? "repository" : "repositories"
       }`}
-      userFilter="partial"
+      userFilter={prOnly ? "full" : "partial"}
+      filterExtra={<PrOnlyToggle />}
       partialUserNote={
         <>
           The contributor filter applies to <strong>Commits over time</strong>, the stat tiles and
@@ -79,6 +112,8 @@ export function Commits() {
       }
     >
       <div className="flex flex-col gap-4">
+        {prOnly ? <CommitBackfillNotice repoIds={scope.repoIds} /> : null}
+        <PrOnlyNote extra="Commits by day of week then follows the contributor filter too." />
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <StatTile label="Commits" value={total} hint="Default branch, excluding merges" />
           <StatTile label="Active weeks" value={activeWeeks} hint={`of ${full(series.length)} in range`} />
@@ -142,7 +177,9 @@ export function Commits() {
           <ChartCard
             title="Commits by day of week"
             subtitle={
-              scope.filteredByUser
+              prOnly
+                ? "PR commits in the selected period"
+                : scope.filteredByUser
                 ? "All contributors — GitHub supplies no per-contributor day breakdown"
                 : dayDataTruncated
                   ? "GitHub supplies day-level detail for the last 52 weeks only"

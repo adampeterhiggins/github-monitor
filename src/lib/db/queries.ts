@@ -674,14 +674,16 @@ export async function contributorWeeklyByRepo(
    the page can swap one source for the other without a second code path. Each
    row's bucket is still called `week` for that reason; here it is a UTC day.
    A commit with several credited accounts is several rows, which is also how
-   the weekly stats count it.
+   the weekly stats count it — lines included: each co-author is credited with
+   the whole commit's additions and deletions, as `stats/contributors` does.
 
-   Commits only: the history walk carries no line counts worth storing here.
-   Additions and deletions come back as zero. */
+   Rows read before line counts were stored hold NULL and add nothing. Their
+   repositories are below COMMIT_LOG_FORMAT, so `commitLogBackfillRepoIds`
+   lists them and the next sync reads them again. */
 
 /**
  * Selected repositories whose daily commits need a backfill: logs that predate
- * the current format (no co-authors or PR associations), and repositories with
+ * the current format (no co-authors, PR associations or line counts), and repositories with
  * weekly commits whose daily log has never been read. The second group is not
  * picked up by a later sync on its own: the bulk sync skips archived and
  * inactive repositories, so without this their commits are silently missing
@@ -722,6 +724,12 @@ export async function completeCommitLogRepoIds(
   return rows.map((row) => Number(row.repo_id));
 }
 
+/**
+ * The Sunday 00:00 UTC that starts a log day's week, as the weekly stats key it.
+ * Day 0 of the epoch was a Thursday, four days after its week's Sunday.
+ */
+const LOG_WEEK = "(cl.day - ((cl.day / 86400 + 4) % 7) * 86400)";
+
 function dailyCommits<T>(
   db: Database,
   groupBy: { select: string; group: string },
@@ -730,25 +738,29 @@ function dailyCommits<T>(
   toDay: number,
   logins: Logins,
   prOnly: boolean,
+  bucket: "day" | "week" = "day",
 ): Promise<T[]> {
   const p = new Params();
   const from = p.add(fromDay);
   const to = p.add(toDay);
   const ids = p.in(repoIds);
   const loginClause = p.loginFilter("cl.login", logins);
+  const key = bucket === "week" ? LOG_WEEK : "cl.day";
   return db.select<T[]>(
-    `SELECT ${groupBy.select}cl.day AS week,
-            COUNT(*) AS commits, 0 AS additions, 0 AS deletions
+    `SELECT ${groupBy.select}${key} AS week,
+            COUNT(*) AS commits,
+            COALESCE(SUM(cl.additions), 0) AS additions,
+            COALESCE(SUM(cl.deletions), 0) AS deletions
      FROM commit_log cl
      JOIN repos r ON r.id = cl.repo_id
      WHERE cl.day >= ${from} AND cl.day <= ${to} AND cl.repo_id IN ${ids}${loginClause}${prOnly ? " AND cl.is_pr = 1" : ""}
-     GROUP BY ${groupBy.group}cl.day
-     ORDER BY cl.day`,
+     GROUP BY ${groupBy.group}${key}
+     ORDER BY week`,
     p.values,
   );
 }
 
-/** Org-wide commits per day — the daily counterpart of `contributorWeeklyTotals`. */
+/** Org-wide commits and lines per day — the daily counterpart of `contributorWeeklyTotals`. */
 export function commitDailyTotals(
   db: Database,
   repoIds: readonly number[],
@@ -760,7 +772,7 @@ export function commitDailyTotals(
   return dailyCommits(db, { select: "", group: "" }, repoIds, fromDay, toDay, logins, prOnly);
 }
 
-/** Commits per contributor per day, casings merged as in `contributorWeeklyByLogin`. */
+/** Commits and lines per contributor per day, casings merged as in `contributorWeeklyByLogin`. */
 export function commitDailyByLogin(
   db: Database,
   repoIds: readonly number[],
@@ -780,7 +792,7 @@ export function commitDailyByLogin(
   );
 }
 
-/** Commits per repository per day — the daily counterpart of `weeklyByRepo`. */
+/** Commits and lines per repository per day — the daily counterpart of `weeklyByRepo`. */
 export function commitDailyByRepo(
   db: Database,
   repoIds: readonly number[],
@@ -800,7 +812,7 @@ export function commitDailyByRepo(
   );
 }
 
-/** Commits per contributor and repository per day, for the cards' repository split. */
+/** Commits and lines per contributor and repository per day, for the cards' repository split. */
 export function commitDailyByLoginRepo(
   db: Database,
   repoIds: readonly number[],
@@ -861,6 +873,40 @@ export async function contributorRepoBreakdown(
        AND cw.repo_id IN ${ids}
      GROUP BY r.full_name
      HAVING commits > 0
+     ORDER BY commits DESC`,
+    p.values,
+  );
+}
+
+/**
+ * The PR-only counterpart of `contributorRepoBreakdown`, from the daily log:
+ * one person's commits and lines per repository, counting only commits a PR
+ * introduced. Login casings merge, as they do in the daily queries.
+ */
+export async function commitDailyRepoBreakdown(
+  db: Database,
+  login: string,
+  repoIds: readonly number[],
+  fromDay: number,
+  toDay: number,
+): Promise<Array<{ full_name: string; commits: number; additions: number; deletions: number }>> {
+  const p = new Params();
+  const who = p.add(login);
+  const from = p.add(fromDay);
+  const to = p.add(toDay);
+  const ids = p.in(repoIds);
+  return db.select(
+    `SELECT r.full_name,
+            COUNT(*) AS commits,
+            COALESCE(SUM(cl.additions), 0) AS additions,
+            COALESCE(SUM(cl.deletions), 0) AS deletions
+     FROM commit_log cl
+     JOIN repos r ON r.id = cl.repo_id
+     WHERE LOWER(cl.login) = LOWER(${who})
+       AND cl.day >= ${from} AND cl.day <= ${to}
+       AND cl.repo_id IN ${ids}
+       AND cl.is_pr = 1
+     GROUP BY r.full_name
      ORDER BY commits DESC`,
     p.values,
   );
@@ -1124,6 +1170,183 @@ export async function commitsByRepo(
      WHERE cw.week >= ${from} AND cw.week <= ${to} AND cw.repo_id IN ${ids}${loginClause}
      GROUP BY r.id, r.full_name
      ORDER BY commits DESC`,
+    p.values,
+  );
+}
+
+/* ── PR commits only ───────────────────────────────────────────────────────
+   Weekly counterparts of the stats queries the other pages use, read from the
+   daily log with only commits a merged PR introduced. The weekly stats cannot
+   tell those apart. Weeks are inclusive, Sunday to Saturday, and keyed by their
+   Sunday so rows line up with the stats-backed views. As in those views, a
+   co-authored commit counts once for each credited account. */
+
+/** The last log day inside a week range. */
+const lastDay = (toWeek: number) => toWeek + 6 * 86400;
+
+/** PR-only `contributorWeeklyTotals`. */
+export function prCommitWeeklyTotals(
+  db: Database,
+  repoIds: readonly number[],
+  fromWeek: number,
+  toWeek: number,
+  logins: Logins = null,
+): Promise<WeekPoint[]> {
+  return dailyCommits(db, { select: "", group: "" }, repoIds, fromWeek, lastDay(toWeek), logins, true, "week");
+}
+
+/** PR-only `contributorWeeklyByLogin`. */
+export function prCommitWeeklyByLogin(
+  db: Database,
+  repoIds: readonly number[],
+  fromWeek: number,
+  toWeek: number,
+  logins: Logins = null,
+): Promise<ContributorWeekRow[]> {
+  return dailyCommits(
+    db,
+    { select: "MIN(cl.login) AS login, ", group: "LOWER(cl.login), " },
+    repoIds,
+    fromWeek,
+    lastDay(toWeek),
+    logins,
+    true,
+    "week",
+  );
+}
+
+/** PR-only `commitsByRepo`. */
+export function prCommitsByRepo(
+  db: Database,
+  repoIds: readonly number[],
+  fromWeek: number,
+  toWeek: number,
+  logins: Logins = null,
+): Promise<Array<{ id: number; full_name: string; commits: number; additions: number; deletions: number }>> {
+  const p = new Params();
+  const from = p.add(fromWeek);
+  const to = p.add(lastDay(toWeek));
+  const ids = p.in(repoIds);
+  const loginClause = p.loginFilter("cl.login", logins);
+  return db.select(
+    `SELECT r.id, r.full_name,
+            COUNT(*) AS commits,
+            COALESCE(SUM(cl.additions), 0) AS additions,
+            COALESCE(SUM(cl.deletions), 0) AS deletions
+     FROM commit_log cl
+     JOIN repos r ON r.id = cl.repo_id
+     WHERE cl.day >= ${from} AND cl.day <= ${to} AND cl.repo_id IN ${ids}${loginClause} AND cl.is_pr = 1
+     GROUP BY r.id, r.full_name
+     ORDER BY commits DESC`,
+    p.values,
+  );
+}
+
+/**
+ * PR commits per day of the week, 0 = Sunday. Unlike `commitActivityDaily` this
+ * has a contributor dimension and no 52-week limit, since it reads the log.
+ */
+export function prCommitDayOfWeek(
+  db: Database,
+  repoIds: readonly number[],
+  fromWeek: number,
+  toWeek: number,
+  logins: Logins = null,
+): Promise<Array<{ dow: number; commits: number }>> {
+  const p = new Params();
+  const from = p.add(fromWeek);
+  const to = p.add(lastDay(toWeek));
+  const ids = p.in(repoIds);
+  const loginClause = p.loginFilter("cl.login", logins);
+  return db.select(
+    `SELECT (cl.day / 86400 + 4) % 7 AS dow, COUNT(*) AS commits
+     FROM commit_log cl
+     WHERE cl.day >= ${from} AND cl.day <= ${to} AND cl.repo_id IN ${ids}${loginClause} AND cl.is_pr = 1
+     GROUP BY dow
+     ORDER BY dow`,
+    p.values,
+  );
+}
+
+/**
+ * PR-only `codeFrequencyWeekly`. Unfiltered, each commit's lines count once, as
+ * `code_frequency` counts them; filtered by contributor, once per credited
+ * account, as `contributor_weeks` does. Either way only commits credited to an
+ * account are in the log, so this can sit below GitHub's repository totals.
+ */
+export function prCodeFrequencyWeekly(
+  db: Database,
+  repoIds: readonly number[],
+  fromWeek: number,
+  toWeek: number,
+  logins: Logins = null,
+): Promise<Array<{ week: number; additions: number; deletions: number }>> {
+  const p = new Params();
+  const from = p.add(fromWeek);
+  const to = p.add(lastDay(toWeek));
+  const ids = p.in(repoIds);
+  const where = `cl.day >= ${from} AND cl.day <= ${to} AND cl.repo_id IN ${ids} AND cl.is_pr = 1`;
+  if (logins && logins.length > 0) {
+    const loginClause = p.loginFilter("cl.login", logins);
+    return db.select(
+      `SELECT ${LOG_WEEK} AS week,
+              COALESCE(SUM(cl.additions), 0) AS additions,
+              COALESCE(SUM(cl.deletions), 0) AS deletions
+       FROM commit_log cl
+       WHERE ${where}${loginClause}
+       GROUP BY week
+       ORDER BY week`,
+      p.values,
+    );
+  }
+  return db.select(
+    `SELECT week, COALESCE(SUM(additions), 0) AS additions, COALESCE(SUM(deletions), 0) AS deletions
+     FROM (
+       SELECT ${LOG_WEEK} AS week, MAX(cl.additions) AS additions, MAX(cl.deletions) AS deletions
+       FROM commit_log cl
+       WHERE ${where}
+       GROUP BY cl.repo_id, cl.sha
+     )
+     GROUP BY week
+     ORDER BY week`,
+    p.values,
+  );
+}
+
+/**
+ * PR-only `listContributors`: the same rows, counting only PR commits. Anyone
+ * with a PR commit in these repositories is listed, quiet in the period or not.
+ */
+export async function prContributorList(
+  db: Database,
+  repoIds: readonly number[],
+  fromWeek?: number,
+  toWeek?: number,
+): Promise<ContributorSummary[]> {
+  const p = new Params();
+  const ids = p.in(repoIds);
+  const from = p.add(fromWeek ?? 0);
+  const to = p.add(toWeek == null ? Number.MAX_SAFE_INTEGER : lastDay(toWeek));
+  return db.select<ContributorSummary[]>(
+    `WITH agg AS (
+       SELECT LOWER(cl.login) AS key,
+              MIN(cl.login)   AS login,
+              COUNT(*)        AS commits_all,
+              SUM(CASE WHEN cl.day >= ${from} AND cl.day <= ${to} THEN 1 ELSE 0 END) AS commits,
+              COALESCE(SUM(CASE WHEN cl.day >= ${from} AND cl.day <= ${to} THEN cl.additions END), 0) AS additions,
+              COALESCE(SUM(CASE WHEN cl.day >= ${from} AND cl.day <= ${to} THEN cl.deletions END), 0) AS deletions,
+              COUNT(DISTINCT CASE WHEN cl.day >= ${from} AND cl.day <= ${to} THEN cl.repo_id END) AS repos,
+              MAX(${LOG_WEEK}) AS last_week
+       FROM commit_log cl
+       WHERE cl.repo_id IN ${ids} AND cl.is_pr = 1
+       GROUP BY LOWER(cl.login)
+     )
+     SELECT a.login,
+            (SELECT c.avatar_url FROM contributors c WHERE LOWER(c.login) = a.key LIMIT 1) AS avatar_url,
+            (SELECT c.html_url   FROM contributors c WHERE LOWER(c.login) = a.key LIMIT 1) AS html_url,
+            a.commits, a.additions, a.deletions, a.repos, a.commits_all, a.last_week
+     FROM agg a
+     ORDER BY a.commits DESC, a.commits_all DESC`,
     p.values,
   );
 }

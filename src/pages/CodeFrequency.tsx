@@ -1,6 +1,9 @@
 import { useMemo } from "react";
 import { useScope, useScopedQuery } from "../lib/hooks";
-import { codeFrequencyWeekly } from "../lib/db/queries";
+import { codeFrequencyWeekly, prCodeFrequencyWeekly } from "../lib/db/queries";
+import { useApp } from "../lib/state/app";
+import { CommitBackfillNotice } from "../components/CommitBackfillNotice";
+import { PrOnlyNote, PrOnlyToggle } from "../components/PrOnlyFilter";
 import { axisWeeksFor, formatDate } from "../lib/agg/weeks";
 import { PageShell } from "../components/PageShell";
 import { DivergingWeekly, RankedBars } from "../components/charts";
@@ -17,8 +20,15 @@ export function CodeFrequency() {
   const scope = useScope();
   const reading = useReading("code-frequency", "week");
 
-  const weekly = useScopedQuery("code-frequency", scope, (db) =>
-    codeFrequencyWeekly(db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek, scope.logins),
+  const prOnly = useApp((s) => s.prOnly);
+  const weekly = useScopedQuery(
+    "code-frequency",
+    scope,
+    (db) =>
+      (prOnly ? prCodeFrequencyWeekly : codeFrequencyWeekly)(
+        db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek, scope.logins,
+      ),
+    { key: String(prOnly) },
   );
 
   const axisWeeks = useMemo(
@@ -57,8 +67,11 @@ export function CodeFrequency() {
       }`}
       userFilter="full"
       partialUserNote={null}
+      filterExtra={<PrOnlyToggle />}
     >
       <div className="flex flex-col gap-4">
+        {prOnly ? <CommitBackfillNotice repoIds={scope.repoIds} /> : null}
+        <PrOnlyNote extra="Commits GitHub could not attribute to an account are not in the daily log, so totals can sit below the unfiltered view." />
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <StatTile label="Additions" value={additions} />
           <StatTile label="Deletions" value={deletions} />
@@ -73,7 +86,11 @@ export function CodeFrequency() {
         <ChartCard
           title="Additions and deletions over time"
           subtitle={
-            scope.filteredByUser
+            prOnly
+              ? `Weekly lines from PR commits, ${formatDate(scope.range.fromWeek * 1000)} to ${formatDate(
+                  scope.range.toWeek * 1000,
+                )}`
+              : scope.filteredByUser
               ? `Weekly, attributed to the selected contributors — totals may sit slightly below the unfiltered view, which counts all default-branch changes including any GitHub could not attribute to an account`
               : `Weekly from ${formatDate(scope.range.fromWeek * 1000)} to ${formatDate(
                   scope.range.toWeek * 1000,

@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { useScope, useScopedQuery } from "../lib/hooks";
 import {
+  commitDailyRepoBreakdown,
+  prCommitWeeklyByLogin,
+  prContributorList,
   contributorRepoBreakdown,
   contributorWeekBounds,
   contributorWeeklyByLogin,
@@ -9,9 +12,11 @@ import {
   mergedPrDurations,
   pulseAuthors,
 } from "../lib/db/queries";
-import { PERIODS, axisWeeksFor, formatDate, weekToDate } from "../lib/agg/weeks";
+import { DAY_SECONDS, PERIODS, WEEK_SECONDS, axisWeeksFor, formatDate, weekToDate } from "../lib/agg/weeks";
 import { useApp } from "../lib/state/app";
 import { PageShell } from "../components/PageShell";
+import { CommitBackfillNotice } from "../components/CommitBackfillNotice";
+import { PrOnlyNote, PrOnlyToggle } from "../components/PrOnlyFilter";
 import { RankedBars, WeeklyColumns } from "../components/charts";
 import { ReadingChart, ReadingOptions, useReading } from "../components/ReadingChart";
 import { denseWeeks } from "../lib/agg/reading";
@@ -46,9 +51,15 @@ export function People() {
   const period = useApp((s) => s.period);
   const periodLabel = PERIODS.find((p) => p.id === period)?.label ?? "the selected period";
   const reading = useReading("person-commits", "week");
+  /** PR-only reads the daily log for commits and lines; merge times are PRs already. */
+  const prOnly = useApp((s) => s.prOnly);
 
-  const people = useScopedQuery("people-list", scope, (db) =>
-    listContributors(db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek),
+  const people = useScopedQuery(
+    "people-list",
+    scope,
+    (db) =>
+      (prOnly ? prContributorList : listContributors)(db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek),
+    { key: String(prOnly) },
   );
   const meta = useScopedQuery("people-meta", scope, (db) => listContributorMeta(db));
   const bounds = useScopedQuery("people-bounds", scope, (db) =>
@@ -90,28 +101,36 @@ export function People() {
     "people-weekly",
     scope,
     (db) =>
-      contributorWeeklyByLogin(
+      (prOnly ? prCommitWeeklyByLogin : contributorWeeklyByLogin)(
         db,
         scope.repoIds,
         scope.range.fromWeek,
         scope.range.toWeek,
         login ? [login] : null,
       ),
-    { enabled: login != null, key: login ?? "" },
+    { enabled: login != null, key: `${login ?? ""}:${prOnly}` },
   );
 
   const repos = useScopedQuery(
     "people-repos",
     scope,
     (db) =>
-      contributorRepoBreakdown(
-        db,
-        login!,
-        scope.repoIds,
-        scope.range.fromWeek,
-        scope.range.toWeek,
-      ),
-    { enabled: login != null, key: login ?? "" },
+      prOnly
+        ? commitDailyRepoBreakdown(
+            db,
+            login!,
+            scope.repoIds,
+            scope.range.fromWeek,
+            scope.range.toWeek + WEEK_SECONDS - DAY_SECONDS,
+          )
+        : contributorRepoBreakdown(
+            db,
+            login!,
+            scope.repoIds,
+            scope.range.fromWeek,
+            scope.range.toWeek,
+          ),
+    { enabled: login != null, key: `${login ?? ""}:${prOnly}` },
   );
 
   const durations = useScopedQuery(
@@ -155,7 +174,13 @@ export function People() {
       title="People"
       subtitle={`One person across the selected repositories — ${periodLabel.toLowerCase()}`}
       userFilter="full"
+      filterExtra={<PrOnlyToggle />}
     >
+      {prOnly ? <CommitBackfillNotice repoIds={scope.repoIds} /> : null}
+      <PrOnlyNote
+        className="mb-3"
+        extra="Merge times and PR counts are unchanged: they already describe pull requests."
+      />
       <Callout>
         GitHub's profile is one person across all of GitHub. This page is one
         person across <em>this</em> organisation: the repositories they touch,

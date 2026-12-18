@@ -8,7 +8,7 @@ import {
 } from "../github/client";
 import * as api from "../github/endpoints";
 import { recordSync, setMeta, type SyncStatus } from "../db";
-import { completeCommitLogRepoIds } from "../db/queries";
+import { commitLogBackfillRepoIds, completeCommitLogRepoIds } from "../db/queries";
 import * as write from "./writers";
 import { syncOwnershipRepo } from "./lineOwnership";
 import { syncPulse } from "./pulse";
@@ -670,6 +670,18 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
   const completeCommitLogs = backfillCommits
     ? new Set(await completeCommitLogRepoIds(db, targets.map((repo) => repo.id)))
     : new Set<number>();
+  /**
+   * Daily logs an older version wrote, or that were never read in full. Any sync
+   * that fetches commits walks these whole, as the backfill would, so a database
+   * from before a format change catches up on its own: an incremental fetch only
+   * restates new commits and would leave the old ones as they were. Once the walk
+   * lands the repository is current and later syncs go back to incremental.
+   */
+  const staleCommitLogs = extras.includes("commits") && !backfillCommits
+    ? new Set(await commitLogBackfillRepoIds(db, targets.map((repo) => repo.id)))
+    : new Set<number>();
+  const upgradesCommitLog = (repo: RepoTarget) =>
+    staleCommitLogs.has(repo.id) && stateFor(repo.id, "commits")?.status !== "forbidden";
   const extraKeys: Array<{ repo: RepoTarget; endpoint: EndpointId }> = [];
   for (const repo of targets) {
     for (const endpoint of extras) {
@@ -678,8 +690,10 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
         skipped++;
         continue;
       }
-      if (needsFetch(repo, endpoint)) extraKeys.push({ repo, endpoint });
-      else skipped++;
+      // An outdated log is read even when nothing was pushed since the last sync.
+      if (needsFetch(repo, endpoint) || (endpoint === "commits" && upgradesCommitLog(repo))) {
+        extraKeys.push({ repo, endpoint });
+      } else skipped++;
     }
   }
 
@@ -770,11 +784,16 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
     attempted++;
     try {
       const checkpoint = stateFor(repo.id, endpoint)?.lastOkAt;
+      const backfill = endpoint === "commits" && (backfillCommits || upgradesCommitLog(repo));
       const sinceIso = endpoint === "commits"
-        ? commitHistorySince({ mode, checkpoint, historyDays, backfill: backfillCommits })
+        ? commitHistorySince({ mode, checkpoint, historyDays, backfill })
         : sinceFor(repo.id, endpoint, true);
-      current = repo.fullName;
-      if (endpoint === "commits" && backfillCommits) label = "Backfilling daily commit history";
+      // The label is shared by every job in flight, so an upgrade inside an
+      // ordinary sync says so on its own repository instead.
+      const upgrading = backfill && !backfillCommits;
+      const shown = upgrading ? `${repo.fullName} · backfilling daily commits` : repo.fullName;
+      current = shown;
+      if (backfillCommits && endpoint === "commits") label = "Backfilling daily commit history";
       emit();
       await syncExtra(client, db, repo, endpoint, {
         sinceIso,
@@ -785,7 +804,7 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
           : mode === "incremental" && checkpoint != null,
         onPage: endpoint === "commits"
           ? (page) => {
-              current = `${repo.fullName} · page ${page}`;
+              current = `${shown} · page ${page}`;
               emit();
             }
           : undefined,

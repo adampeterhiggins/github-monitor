@@ -11,8 +11,11 @@
 
 /** Rows written by the commits list before co-authors and full history. */
 export const COMMIT_LOG_LEGACY_FORMAT = 1;
-/** Full history and co-authors, plus PR association for every commit. */
-export const COMMIT_LOG_FORMAT = 3;
+/**
+ * Full history and co-authors, PR association and line counts for every commit.
+ * 3 had everything but the line counts; anything below this is read again.
+ */
+export const COMMIT_LOG_FORMAT = 4;
 
 /** The fields the history query asks for. Anything else on the payload is ignored. */
 export interface HistoryCommitNode {
@@ -20,6 +23,8 @@ export interface HistoryCommitNode {
   authoredDate?: string | null;
   /** Null when GitHub declined to count the files, which means the commit is large, not empty. */
   changedFilesIfAvailable?: number | null;
+  additions?: number | null;
+  deletions?: number | null;
   parents?: { totalCount?: number | null } | null;
   associatedPullRequests?: { totalCount?: number | null } | null;
   authors?: {
@@ -39,6 +44,16 @@ export interface CreditedCommit {
   logins: string[];
   /** Unix seconds, 00:00 UTC of the author date. Null when the date cannot be read. */
   day: number | null;
+  /**
+   * The commit's line counts, credited in full to every account, as the weekly
+   * stats credit a co-authored commit. Null when GitHub did not give one.
+   */
+  additions: number | null;
+  deletions: number | null;
+}
+
+function lineCount(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
 const DAY_MS = 86_400_000;
@@ -67,10 +82,12 @@ export function creditCommit(node: HistoryCommitNode | null | undefined): Credit
   const count = node?.associatedPullRequests?.totalCount;
   const isPr = count == null ? null : count > 0;
   const day = authorDay(node?.authoredDate);
+  const additions = lineCount(node?.additions);
+  const deletions = lineCount(node?.deletions);
   // A zero file count is GitHub's empty commit. Null means the count was too
   // expensive to compute, and those commits are not empty.
   const empty = node?.changedFilesIfAvailable === 0;
-  if (empty || day == null) return { sha, logins: [], day, isPr };
+  if (empty || day == null) return { sha, logins: [], day, isPr, additions, deletions };
 
   const seen = new Map<string, string>();
   for (const author of node?.authors?.nodes ?? []) {
@@ -79,5 +96,5 @@ export function creditCommit(node: HistoryCommitNode | null | undefined): Credit
     const key = login.toLowerCase();
     if (!seen.has(key)) seen.set(key, login);
   }
-  return { sha, logins: [...seen.values()], day, isPr };
+  return { sha, logins: [...seen.values()], day, isPr, additions, deletions };
 }
