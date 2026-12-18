@@ -23,6 +23,7 @@ import {
   commitDailyByLoginRepo,
   commitDailyByRepo,
   commitDailyTotals,
+  commitDailyRepoBreakdown,
   contributorRepoBreakdown,
   contributorRepoIds,
   contributorWeekBounds,
@@ -1401,14 +1402,11 @@ export function Contributors() {
                   options={CARD_SPLITS}
                 />
                 <Button
-                  disabled={prOnly}
-                  variant={showNumbers && !prOnly ? "primary" : "default"}
+                  variant={showNumbers ? "primary" : "default"}
                   onClick={() => setShowNumbers((v) => !v)}
-                  title={prOnly
-                    ? "The repository breakdown reads the weekly stats, which cannot be limited to PR commits"
-                    : "Show the repository breakdown under every chart"}
+                  title="Show the repository breakdown under every chart"
                 >
-                  {showNumbers && !prOnly ? "Hide numbers" : "Numbers"}
+                  {showNumbers ? "Hide numbers" : "Numbers"}
                 </Button>
               </div>
             </div>
@@ -1426,7 +1424,8 @@ export function Contributors() {
                     yMin={sharedScale ? cardCharts.floor : undefined}
                     repoCount={repos.length}
                     view={cardView}
-                    showNumbers={showNumbers && !prOnly}
+                    showNumbers={showNumbers}
+                    prOnly={prOnly}
                     span={spanByLogin.get(c.login.toLowerCase()) ?? null}
                     theirRepoIds={reposByLogin.get(c.login.toLowerCase()) ?? NO_REPO_IDS}
                     onSetPeriod={setPeriod}
@@ -1526,6 +1525,7 @@ const ContributorCardView = memo(function ContributorCardView({
   repoCount,
   view,
   showNumbers,
+  prOnly,
   span,
   theirRepoIds,
   onSetPeriod,
@@ -1558,6 +1558,8 @@ const ContributorCardView = memo(function ContributorCardView({
   };
   /** Set for every card at once, from the control above the grid. */
   showNumbers: boolean;
+  /** Count only commits a PR introduced, as the card's chart and totals do. */
+  prOnly: boolean;
   /** The period covering this person's whole history, or null if they have none. */
   span: { from: number; to: number } | null;
   /** Every repository they have commits in, across the cache rather than the selection. */
@@ -1568,18 +1570,30 @@ const ContributorCardView = memo(function ContributorCardView({
   const scope = useScope();
   const [expanded, setExpanded] = useState(false);
 
+  /**
+   * The weekly stats know nothing of PRs, so PR-only reads the daily log over
+   * the same weeks: from the first one's Sunday to the last one's Saturday.
+   */
   const breakdown = useScopedQuery(
     `contrib-repos-${card.login}`,
     scope,
     (db) =>
-      contributorRepoBreakdown(
-        db,
-        card.login,
-        scope.repoIds,
-        scope.dataRange.fromWeek,
-        scope.dataRange.toWeek,
-      ),
-    { enabled: scope.ready && showNumbers, useDataRange: true },
+      prOnly
+        ? commitDailyRepoBreakdown(
+            db,
+            card.login,
+            scope.repoIds,
+            scope.dataRange.fromWeek,
+            scope.dataRange.toWeek + WEEK_SECONDS - DAY_SECONDS,
+          )
+        : contributorRepoBreakdown(
+            db,
+            card.login,
+            scope.repoIds,
+            scope.dataRange.fromWeek,
+            scope.dataRange.toWeek,
+          ),
+    { enabled: scope.ready && showNumbers, key: String(prOnly), useDataRange: true },
   );
 
   const menu = (

@@ -350,9 +350,8 @@ contribution metric. This works with every period and reading. The filter uses G
 [`Commit.associatedPullRequests`](https://docs.github.com/en/graphql/reference/commits)
 field on default-branch history, including commits introduced by squash merges.
 It counts credited commits (including co-authors), rather than distinct PRs.
-Additions, deletions and net lines count only those commits' lines. The
-per-card **Numbers** breakdown reads the weekly stats, so it is off with this
-filter.
+Additions, deletions and net lines count only those commits' lines, and so
+does each card's **Numbers** breakdown by repository.
 
 Existing caches need **Backfill daily commits**, offered on Contributors and in
 Settings & sync. It re-reads the full default branch for repositories with an old

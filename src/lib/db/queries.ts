@@ -871,6 +871,40 @@ export async function contributorRepoBreakdown(
 }
 
 /**
+ * The PR-only counterpart of `contributorRepoBreakdown`, from the daily log:
+ * one person's commits and lines per repository, counting only commits a PR
+ * introduced. Login casings merge, as they do in the daily queries.
+ */
+export async function commitDailyRepoBreakdown(
+  db: Database,
+  login: string,
+  repoIds: readonly number[],
+  fromDay: number,
+  toDay: number,
+): Promise<Array<{ full_name: string; commits: number; additions: number; deletions: number }>> {
+  const p = new Params();
+  const who = p.add(login);
+  const from = p.add(fromDay);
+  const to = p.add(toDay);
+  const ids = p.in(repoIds);
+  return db.select(
+    `SELECT r.full_name,
+            COUNT(*) AS commits,
+            COALESCE(SUM(cl.additions), 0) AS additions,
+            COALESCE(SUM(cl.deletions), 0) AS deletions
+     FROM commit_log cl
+     JOIN repos r ON r.id = cl.repo_id
+     WHERE LOWER(cl.login) = LOWER(${who})
+       AND cl.day >= ${from} AND cl.day <= ${to}
+       AND cl.repo_id IN ${ids}
+       AND cl.is_pr = 1
+     GROUP BY r.full_name
+     ORDER BY commits DESC`,
+    p.values,
+  );
+}
+
+/**
  * Person × repository totals for the ownership matrix.
  *
  * One row per (login, repo) that had any commits in the window. Casings merge

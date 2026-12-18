@@ -1964,6 +1964,14 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
     sum(await q.commitDailyTotals(db, IDS, D, D + 6 * DAY, ["CLAUDE"], true)) === 1 &&
     sum(await q.commitDailyTotals(db, [2], D, D + 6 * DAY, null, true)) === 0 &&
     sum(await q.commitDailyTotals(db, IDS, D, D, null, true)) === 0);
+  const prRepos = await q.commitDailyRepoBreakdown(db, "CURSORAGENT", IDS, D, D + 6 * DAY);
+  T("a PR-only repository breakdown counts one person's PR commits and lines per repository",
+    prRepos.length === 1 && prRepos[0].full_name.includes("/") && prRepos[0].commits === 1 &&
+      prRepos[0].additions === 100 && prRepos[0].deletions === 40,
+    JSON.stringify(prRepos));
+  T("a PR-only repository breakdown leaves out direct and unknown commits",
+    (await q.commitDailyRepoBreakdown(db, "claude", IDS, D, D + 6 * DAY)).reduce((n, r) => n + r.commits, 0) === 1 &&
+      (await q.commitDailyRepoBreakdown(db, "claude", IDS, D, D)).length === 0);
   for (const query of [q.commitDailyByLogin, q.commitDailyByRepo, q.commitDailyByLoginRepo]) {
     T(`${query.name} applies the PR filter`, sum(await query(db, IDS, D, D + 6 * DAY, null, true)) === 2);
   }
