@@ -326,10 +326,10 @@ export function Contributors() {
    * Per day reads the commit log rather than the weekly stats, for every metric:
    * the log carries each commit's line counts as well as its credited accounts.
    * The reading is untouched: a cumulative day and a day on its own both need
-   * that log. PR-only counts also read this source, then roll up to the chosen
-   * bucket size.
+   * that log. PR-only counts also read this source, for every metric, then roll
+   * up to the chosen bucket size.
    */
-  const prOnly = onlyPrCommits && metric === "commits";
+  const prOnly = onlyPrCommits;
   const daily = bucket === "day" || prOnly;
   const granularity: Granularity = bucket;
   const stepped = cumulative && granularity === "day";
@@ -1177,7 +1177,6 @@ export function Contributors() {
         <>
           <Checkbox
             checked={prOnly}
-            disabled={metric !== "commits"}
             onChange={(value) => persist("github-monitor.onlyPrCommits", value, setOnlyPrCommits)}
             label="PR commits only"
           />
@@ -1204,7 +1203,7 @@ export function Contributors() {
     >
       <div className="flex flex-col gap-4">
         <CommitBackfillNotice repoIds={scope.repoIds} />
-        {prOnly ? <p className="text-[12px] text-ink-secondary">Only commits introduced through a merged PR are counted. Backfill existing history to include older commits. Line statistics are unavailable for this filter.</p> : null}
+        {prOnly ? <p className="text-[12px] text-ink-secondary">Only commits introduced through a merged PR are counted, along with their lines. Backfill existing history to include older commits.</p> : null}
         <ChartCard
           title={`${metricLabel(metric)} over time`}
           subtitle={
@@ -1405,7 +1404,9 @@ export function Contributors() {
                   disabled={prOnly}
                   variant={showNumbers && !prOnly ? "primary" : "default"}
                   onClick={() => setShowNumbers((v) => !v)}
-                  title="Show the repository breakdown under every chart"
+                  title={prOnly
+                    ? "The repository breakdown reads the weekly stats, which cannot be limited to PR commits"
+                    : "Show the repository breakdown under every chart"}
                 >
                   {showNumbers && !prOnly ? "Hide numbers" : "Numbers"}
                 </Button>
@@ -1426,7 +1427,6 @@ export function Contributors() {
                     repoCount={repos.length}
                     view={cardView}
                     showNumbers={showNumbers && !prOnly}
-                    showLines={!prOnly}
                     span={spanByLogin.get(c.login.toLowerCase()) ?? null}
                     theirRepoIds={reposByLogin.get(c.login.toLowerCase()) ?? NO_REPO_IDS}
                     onSetPeriod={setPeriod}
@@ -1501,7 +1501,7 @@ export function Contributors() {
                     ),
                     sortValue: (r) => r.net,
                   },
-                ] satisfies Column<ContributorCard>[]).filter((column) => !prOnly || column.key === "login" || column.key === "commits")}
+                ] satisfies Column<ContributorCard>[])}
               />
             </Card>
           </>
@@ -1526,7 +1526,6 @@ const ContributorCardView = memo(function ContributorCardView({
   repoCount,
   view,
   showNumbers,
-  showLines,
   span,
   theirRepoIds,
   onSetPeriod,
@@ -1559,7 +1558,6 @@ const ContributorCardView = memo(function ContributorCardView({
   };
   /** Set for every card at once, from the control above the grid. */
   showNumbers: boolean;
-  showLines: boolean;
   /** The period covering this person's whole history, or null if they have none. */
   span: { from: number; to: number } | null;
   /** Every repository they have commits in, across the cache rather than the selection. */
@@ -1696,10 +1694,8 @@ const ContributorCardView = memo(function ContributorCardView({
           <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 text-[12px] tabular">
             <span className="text-ink">{full(card.commits)} commits</span>
             {/* Delta cues wear status ink and are labelled, never color alone. */}
-            {showLines ? <>
-              <span style={{ color: "var(--delta-up)" }}>{full(card.additions)} ++</span>
-              <span style={{ color: "var(--delta-down)" }}>{full(card.deletions)} --</span>
-            </> : null}
+            <span style={{ color: "var(--delta-up)" }}>{full(card.additions)} ++</span>
+            <span style={{ color: "var(--delta-down)" }}>{full(card.deletions)} --</span>
           </div>
         </div>
 
@@ -1715,7 +1711,7 @@ const ContributorCardView = memo(function ContributorCardView({
       {expanded ? (
         <Modal
           title={card.login}
-          subtitle={`#${rank} · ${full(card.commits)} commits${showLines ? `, ${full(card.additions)} added and ${full(card.deletions)} deleted` : ""}`}
+          subtitle={`#${rank} · ${full(card.commits)} commits, ${full(card.additions)} added and ${full(card.deletions)} deleted`}
           titleAfter={
             <>
               <CardControls />

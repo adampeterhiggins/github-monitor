@@ -344,14 +344,15 @@ sync that reads commits walks each outdated repository's whole history once,
 then goes back to incremental fetches. Repositories a sync skips, such as
 archived ones, are offered a **Backfill daily commits** button instead.
 
-With **Contributions: Commits**, enable **PR commits only** to exclude direct
-commits from the timeline, contributor totals and rankings, and repository chart
-splits. This works with every period and reading. The filter uses GitHub's
+Enable **PR commits only** to exclude direct commits from the timeline,
+contributor totals and rankings, and repository chart splits, for every
+contribution metric. This works with every period and reading. The filter uses GitHub's
 [`Commit.associatedPullRequests`](https://docs.github.com/en/graphql/reference/commits)
 field on default-branch history, including commits introduced by squash merges.
 It counts credited commits (including co-authors), rather than distinct PRs.
-Line statistics are unavailable with this filter; other contribution metrics use
-the existing weekly statistics.
+Additions, deletions and net lines count only those commits' lines. The
+per-card **Numbers** breakdown reads the weekly stats, so it is off with this
+filter.
 
 Existing caches need **Backfill daily commits**, offered on Contributors and in
 Settings & sync. It re-reads the full default branch for repositories with an old

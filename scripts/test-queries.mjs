@@ -1957,6 +1957,9 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
 
   const prTotals = await q.commitDailyTotals(db, IDS, D, D + 6 * DAY, null, true);
   T("PR-only totals exclude direct and unknown commits and credit both co-authors", sum(prTotals) === 2);
+  T("PR-only totals count only PR commits' lines, once per co-author",
+    prTotals.reduce((n, r) => n + r.additions, 0) === 200 && prTotals.reduce((n, r) => n + r.deletions, 0) === 80,
+    JSON.stringify(prTotals));
   T("PR-only queries respect user, repository and day filters",
     sum(await q.commitDailyTotals(db, IDS, D, D + 6 * DAY, ["CLAUDE"], true)) === 1 &&
     sum(await q.commitDailyTotals(db, [2], D, D + 6 * DAY, null, true)) === 0 &&
