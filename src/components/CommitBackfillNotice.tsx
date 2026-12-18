@@ -73,14 +73,15 @@ export function CommitBackfillNotice({ repoIds: shown }: { repoIds: readonly num
     <div className="mb-3">
       <Callout tone="warning">
         <p>
-          {subject} are missing or need refreshing to include PR associations. Backfill reads the whole
-          default-branch history, including co-authors, so PR commits can be filtered.
+          {subject} are missing or need refreshing to include PR associations and line counts. The next
+          sync reads them again, or backfill now to read the whole default-branch history for just these
+          repositories, including archived ones a sync skips.
         </p>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <Button
             variant="primary"
             disabled={syncing || !token || orgs.length === 0}
-            title="Re-read the full default-branch history for just these repositories, including co-authors and PR associations. Nothing else is synced."
+            title="Re-read the full default-branch history for just these repositories, including co-authors, PR associations and line counts. Nothing else is synced."
             onClick={() => void run()}
           >
             Backfill daily commits

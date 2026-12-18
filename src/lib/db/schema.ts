@@ -13,7 +13,7 @@
  * series with empty weeks and keeping them would multiply row counts for nothing.
  */
 
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 export const SCHEMA_SQL = `
 -- One row keeps the HEAD report, its revision and the native file cache it came
@@ -290,6 +290,8 @@ CREATE TABLE IF NOT EXISTS commit_log (
   login   TEXT    NOT NULL,
   day     INTEGER NOT NULL,                   -- Unix seconds, 00:00 UTC of the author date
   is_pr   INTEGER,                           -- NULL until association data has been synced
+  additions INTEGER,                         -- the whole commit's, on each credited row; NULL until read
+  deletions INTEGER,                         -- stored positive, like code_frequency
   PRIMARY KEY (repo_id, sha, login)
 );
 CREATE INDEX IF NOT EXISTS idx_cl_repo_day ON commit_log (repo_id, day);
@@ -297,6 +299,7 @@ CREATE INDEX IF NOT EXISTS idx_cl_repo_day ON commit_log (repo_id, day);
 -- Whether a repository's commit_log matches the weekly stats.
 -- 1: the old fetch (last year, git author only). 2: full history, with co-authors.
 -- 3: full history, co-authors and PR associations.
+-- 4: as 3, with line counts.
 -- Absent until the first successful full read.
 CREATE TABLE IF NOT EXISTS commit_log_state (
   repo_id INTEGER PRIMARY KEY,

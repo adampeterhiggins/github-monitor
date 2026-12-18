@@ -674,14 +674,16 @@ export async function contributorWeeklyByRepo(
    the page can swap one source for the other without a second code path. Each
    row's bucket is still called `week` for that reason; here it is a UTC day.
    A commit with several credited accounts is several rows, which is also how
-   the weekly stats count it.
+   the weekly stats count it — lines included: each co-author is credited with
+   the whole commit's additions and deletions, as `stats/contributors` does.
 
-   Commits only: the history walk carries no line counts worth storing here.
-   Additions and deletions come back as zero. */
+   Rows read before line counts were stored hold NULL and add nothing. Their
+   repositories are below COMMIT_LOG_FORMAT, so `commitLogBackfillRepoIds`
+   lists them and the next sync reads them again. */
 
 /**
  * Selected repositories whose daily commits need a backfill: logs that predate
- * the current format (no co-authors or PR associations), and repositories with
+ * the current format (no co-authors, PR associations or line counts), and repositories with
  * weekly commits whose daily log has never been read. The second group is not
  * picked up by a later sync on its own: the bulk sync skips archived and
  * inactive repositories, so without this their commits are silently missing
@@ -738,7 +740,9 @@ function dailyCommits<T>(
   const loginClause = p.loginFilter("cl.login", logins);
   return db.select<T[]>(
     `SELECT ${groupBy.select}cl.day AS week,
-            COUNT(*) AS commits, 0 AS additions, 0 AS deletions
+            COUNT(*) AS commits,
+            COALESCE(SUM(cl.additions), 0) AS additions,
+            COALESCE(SUM(cl.deletions), 0) AS deletions
      FROM commit_log cl
      JOIN repos r ON r.id = cl.repo_id
      WHERE cl.day >= ${from} AND cl.day <= ${to} AND cl.repo_id IN ${ids}${loginClause}${prOnly ? " AND cl.is_pr = 1" : ""}
@@ -748,7 +752,7 @@ function dailyCommits<T>(
   );
 }
 
-/** Org-wide commits per day — the daily counterpart of `contributorWeeklyTotals`. */
+/** Org-wide commits and lines per day — the daily counterpart of `contributorWeeklyTotals`. */
 export function commitDailyTotals(
   db: Database,
   repoIds: readonly number[],
@@ -760,7 +764,7 @@ export function commitDailyTotals(
   return dailyCommits(db, { select: "", group: "" }, repoIds, fromDay, toDay, logins, prOnly);
 }
 
-/** Commits per contributor per day, casings merged as in `contributorWeeklyByLogin`. */
+/** Commits and lines per contributor per day, casings merged as in `contributorWeeklyByLogin`. */
 export function commitDailyByLogin(
   db: Database,
   repoIds: readonly number[],
@@ -780,7 +784,7 @@ export function commitDailyByLogin(
   );
 }
 
-/** Commits per repository per day — the daily counterpart of `weeklyByRepo`. */
+/** Commits and lines per repository per day — the daily counterpart of `weeklyByRepo`. */
 export function commitDailyByRepo(
   db: Database,
   repoIds: readonly number[],
@@ -800,7 +804,7 @@ export function commitDailyByRepo(
   );
 }
 
-/** Commits per contributor and repository per day, for the cards' repository split. */
+/** Commits and lines per contributor and repository per day, for the cards' repository split. */
 export function commitDailyByLoginRepo(
   db: Database,
   repoIds: readonly number[],

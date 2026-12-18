@@ -103,7 +103,7 @@ and the app says so rather than rendering blank charts.
 | Page | Source | Notes |
 |---|---|---|
 | Pulse | GraphQL PRs + issues | Derived — GitHub has no Pulse API. Adds size vs time-to-merge and open-PR age. |
-| Contributors | `stats/contributors`, GraphQL commit history | Stacked breakdowns, daily commits, and an optional PR-only commit filter |
+| Contributors | `stats/contributors`, GraphQL commit history | Stacked breakdowns, daily commits and line counts, and an optional PR-only commit filter |
 | Community | `community/profile` | Health score + checklist coverage matrix |
 | Traffic | `traffic/*` | 14-day GitHub limit; accumulates locally, including referrer share |
 | Commits | `stats/commit_activity`, `stats/contributors` | Day-level detail covers 52 weeks |
@@ -334,6 +334,15 @@ contributor card, which follows the same controls — offers:
 | Period | Day · Week · Month · Quarter |
 | Break down | None · By contributor · By repository |
 | Stacking | Stacked · Overlaid (when broken down) |
+
+**Day** works for every metric. It reads the default branch's commit history
+over GraphQL rather than the weekly stats: each commit's additions and
+deletions are credited in full to the git author and every co-author, which is
+how `stats/contributors` credits them, so seven days add up to that week.
+A database from before line counts were stored catches up by itself: the next
+sync that reads commits walks each outdated repository's whole history once,
+then goes back to incremental fetches. Repositories a sync skips, such as
+archived ones, are offered a **Backfill daily commits** button instead.
 
 With **Contributions: Commits**, enable **PR commits only** to exclude direct
 commits from the timeline, contributor totals and rankings, and repository chart

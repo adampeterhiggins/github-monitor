@@ -469,8 +469,9 @@ function AboutCard() {
         </li>
         <li>
           Those statistics are weekly. The per-day Contributors view reads the default
-          branch's commit list instead, from the sync history window onwards, also without
-          merge commits. It counts commits only: the list carries no line counts.
+          branch's full commit history instead, also without merge commits, with each
+          commit's additions and deletions credited to every author, as the weekly
+          statistics credit them.
         </li>
         <li>
           Pulse has no dedicated endpoint. It is derived from pull requests and issues

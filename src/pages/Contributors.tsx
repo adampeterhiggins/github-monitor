@@ -323,20 +323,16 @@ export function Contributors() {
   const drawValues: ValueMode = signedReading ? "total" : valueMode;
   const unit: "count" | "rate" | "percent" = aggregation === "growth" ? "percent" : aggregation === "trend" || aggregation === "change" ? "rate" : "count";
   /**
-   * Per day reads the commit log rather than the weekly stats, and that log has
-   * no line counts — so for a line metric the day falls back to weeks, and the
-   * option says so by being unavailable. The reading is untouched: a cumulative
-   * day and a day on its own both need that log. PR-only counts also read this
-   * source, then roll up to the chosen bucket size.
+   * Per day reads the commit log rather than the weekly stats, for every metric:
+   * the log carries each commit's line counts as well as its credited accounts.
+   * The reading is untouched: a cumulative day and a day on its own both need
+   * that log. PR-only counts also read this source, then roll up to the chosen
+   * bucket size.
    */
   const prOnly = onlyPrCommits && metric === "commits";
-  const daily = (bucket === "day" || prOnly) && metric === "commits";
-  const granularity: Granularity = bucket === "day" && !daily ? "week" : bucket;
+  const daily = bucket === "day" || prOnly;
+  const granularity: Granularity = bucket;
   const stepped = cumulative && granularity === "day";
-  const granularityOptions = useMemo(
-    () => GRANULARITIES.map((o) => (o.value === "day" ? { ...o, disabled: metric !== "commits" } : o)),
-    [metric],
-  );
 
   /** Stable across renders of the options panel. The two choices persist apart,
    * so picking a running total no longer forgets the bucket size under it. */
@@ -721,7 +717,7 @@ export function Contributors() {
     return out;
   }, [perLogin.data]);
 
-  /** lowercased login -> day -> commits, for the cards' daily charts. */
+  /** lowercased login -> day -> row, for the cards' daily charts. */
   const dailyByLoginMap = useMemo(() => {
     const out = new Map<string, Map<number, ContributorWeekRow>>();
     for (const row of dailyByLogin.data ?? []) {
@@ -958,13 +954,6 @@ export function Contributors() {
   const readingChanged = aggregation !== "period" || bucket !== "week";
   const viewChanged = breakdown !== "none" || shape !== "bar" || readingChanged || yAxis !== "full" || hideOther;
 
-  const dayFallbackNote =
-    bucket === "day" && !daily ? (
-      <p className="px-0.5 text-[11px] text-ink-muted">
-        Day counts commits only, so {metricLabel(metric).toLowerCase()} are shown per week.
-      </p>
-    ) : null;
-
   /** Reading and bucket size, shared by the headline chart and an expanded card. */
   const timelineReading = (
     <>
@@ -1000,10 +989,9 @@ export function Contributors() {
           stretch
           value={bucket}
           onChange={chooseGranularity}
-          options={granularityOptions}
+          options={GRANULARITIES}
         />
       </LabeledControl>
-      {dayFallbackNote}
     </>
   );
 
