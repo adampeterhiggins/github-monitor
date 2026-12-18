@@ -64,6 +64,7 @@ import {
   weekStart,
 } from "../lib/agg/weeks";
 import { CommitBackfillNotice } from "../components/CommitBackfillNotice";
+import { PrOnlyNote, PrOnlyToggle } from "../components/PrOnlyFilter";
 import { PageShell } from "../components/PageShell";
 import { Sparkline, TimelineArea, type TimelineShape } from "../components/charts";
 import {
@@ -238,7 +239,7 @@ interface ContributorCard {
 export function Contributors() {
   const scope = useScope();
   const period = useApp((s) => s.period);
-  const [onlyPrCommits, setOnlyPrCommits] = useState(() => localStorage.getItem("github-monitor.onlyPrCommits") === "true");
+  const onlyPrCommits = useApp((s) => s.prOnly);
   const metric = useApp((s) => s.metric);
   const setMetric = useApp((s) => s.setMetric);
   const setPeriod = useApp((s) => s.setPeriod);
@@ -1176,11 +1177,7 @@ export function Contributors() {
       }
       filterExtra={
         <>
-          <Checkbox
-            checked={prOnly}
-            onChange={(value) => persist("github-monitor.onlyPrCommits", value, setOnlyPrCommits)}
-            label="PR commits only"
-          />
+          <PrOnlyToggle />
           <Dropdown label={`Contributions: ${metricLabel(metric)}`} width={180} align="left">
             {(close) => (
               <div className="py-1">
@@ -1204,7 +1201,7 @@ export function Contributors() {
     >
       <div className="flex flex-col gap-4">
         <CommitBackfillNotice repoIds={scope.repoIds} />
-        {prOnly ? <p className="text-[12px] text-ink-secondary">Only commits introduced through a merged PR are counted, along with their lines. Backfill existing history to include older commits.</p> : null}
+        <PrOnlyNote />
         <ChartCard
           title={`${metricLabel(metric)} over time`}
           subtitle={

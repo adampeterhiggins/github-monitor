@@ -2029,6 +2029,83 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
   sqlite.exec("DELETE FROM commit_log");
 }
 
+/* ── PR commits only, on the weekly pages ─────────────────────────────────── */
+
+/*
+ * Commits, Code frequency and People read the daily log when PR-only is on. Weeks
+ * must line up with the stats (Sunday keys, Saturday inclusive), direct and
+ * unknown commits must stay out, and Code frequency must count a co-authored
+ * commit's lines once unless it is split by person.
+ */
+{
+  const writers = await bundle("src/lib/ingest/writers.ts", "writers-pr.cjs");
+  const credits = await bundle("src/lib/ingest/commitCredits.ts", "credits-pr.cjs");
+  const D = 1745107200; // a Sunday 00:00 UTC
+  const DAY = 86400;
+  const c = (sha, logins, secs, pr, lines) => credits.creditCommit({
+    oid: sha,
+    authoredDate: new Date(secs * 1000).toISOString(),
+    changedFilesIfAvailable: 1,
+    additions: lines[0],
+    deletions: lines[1],
+    parents: { totalCount: 1 },
+    associatedPullRequests: pr == null ? null : { totalCount: pr ? 1 : 0 },
+    authors: { nodes: logins.map((login) => ({ user: { login } })) },
+  });
+  await writers.writeCommitHistory(db, 1, [
+    c("p1", ["ada", "claude"], D + DAY, true, [10, 2]),
+    c("d1", ["ada"], D + 2 * DAY, false, [100, 100]),
+    c("p2", ["ada"], D + 8 * DAY, true, [5, 1]),
+  ], true);
+  await writers.writeCommitHistory(db, 2, [
+    c("u1", ["claude"], D + 3 * DAY, null, [50, 50]),
+    c("p3", ["Claude"], D + 6 * DAY + 23 * 3600, true, [7, 0]),
+  ], true);
+  const fmt = (rows) => rows.map((r) => `${(r.week - D) / DAY}:${r.commits}:${r.additions}/${r.deletions}`).join(",");
+
+  const weekly = await q.prCommitWeeklyTotals(db, IDS, D, D + 7 * DAY);
+  T("PR-only weekly totals key weeks by Sunday and leave out direct and unknown commits",
+    fmt(weekly) === "0:3:27/4,7:1:5/1", JSON.stringify(weekly));
+  T("a PR-only week runs to the end of its Saturday",
+    fmt(await q.prCommitWeeklyTotals(db, IDS, D, D)) === "0:3:27/4");
+  T("PR-only weekly totals honour the contributor filter",
+    fmt(await q.prCommitWeeklyTotals(db, IDS, D, D + 7 * DAY, ["ADA"])) === "0:1:10/2,7:1:5/1");
+
+  const byLogin = await q.prCommitWeeklyByLogin(db, IDS, D, D + 7 * DAY);
+  const claude = byLogin.filter((r) => r.login.toLowerCase() === "claude");
+  T("PR-only weekly rows merge login casings per person",
+    claude.length === 1 && claude[0].commits === 2 && claude[0].additions === 17, JSON.stringify(byLogin));
+
+  const byRepo = await q.prCommitsByRepo(db, IDS, D, D + 7 * DAY);
+  T("PR-only repository totals count only PR commits",
+    byRepo.map((r) => `${r.id}:${r.commits}:${r.additions}`).join(",") === "1:3:25,2:1:7", JSON.stringify(byRepo));
+
+  const dow = await q.prCommitDayOfWeek(db, IDS, D, D + 7 * DAY);
+  T("PR-only day of week puts each commit on its UTC weekday",
+    dow.map((r) => `${r.dow}:${r.commits}`).join(",") === "1:3,6:1", JSON.stringify(dow));
+  T("PR-only day of week honours the contributor filter",
+    (await q.prCommitDayOfWeek(db, IDS, D, D + 7 * DAY, ["claude"])).map((r) => `${r.dow}:${r.commits}`).join(",") === "1:1,6:1");
+
+  const lines = (rows) => rows.map((r) => `${(r.week - D) / DAY}:${r.additions}/${r.deletions}`).join(",");
+  T("PR-only code frequency counts a co-authored commit's lines once",
+    lines(await q.prCodeFrequencyWeekly(db, IDS, D, D + 7 * DAY)) === "0:17/2,7:5/1");
+  T("PR-only code frequency filtered by person credits each of them",
+    lines(await q.prCodeFrequencyWeekly(db, IDS, D, D + 7 * DAY, ["ada"])) === "0:10/2,7:5/1" &&
+      lines(await q.prCodeFrequencyWeekly(db, IDS, D, D + 7 * DAY, ["ada", "claude"])) === "0:27/4,7:5/1");
+
+  const people = await q.prContributorList(db, IDS, D, D);
+  const ada = people.find((r) => r.login === "ada");
+  const cl = people.find((r) => r.login.toLowerCase() === "claude");
+  T("the PR-only contributor list counts the period and all time apart",
+    ada?.commits === 1 && ada?.commits_all === 2 && ada?.additions === 10 &&
+      cl?.commits === 2 && cl?.repos === 2 && people[0] === cl,
+    JSON.stringify(people));
+  T("the PR-only contributor list covers all time without a period",
+    (await q.prContributorList(db, IDS)).find((r) => r.login === "ada")?.commits === 2);
+
+  sqlite.exec("DELETE FROM commit_log; DELETE FROM commit_log_state");
+}
+
 /* ── Rate-of-change readings ─────────────────────────────────────────────── */
 {
   const rows = [0, 4, 8, 0, 2, 6].map((v, i) => ({ week: i, a: v, b: 10 - v }));

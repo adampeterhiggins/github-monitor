@@ -353,6 +353,18 @@ It counts credited commits (including co-authors), rather than distinct PRs.
 Additions, deletions and net lines count only those commits' lines, and so
 does each card's **Numbers** breakdown by repository.
 
+The same **PR commits only** setting applies on **Commits**, **Code frequency**
+and **People**, which switch from the weekly stats to the daily commit history
+while it is on. Weeks still run Sunday to Saturday, so they line up with the
+unfiltered views. On Commits, *Commits by day of week* then follows the
+contributor filter too and is not limited to the last 52 weeks. On Code
+frequency, a co-authored commit's lines count once unless the contributor filter
+splits them by person; commits GitHub could not attribute to an account are not
+in the history, so totals can sit below the unfiltered view. On People, merge
+times and PR counts are unchanged, since they already describe pull requests.
+**Ownership** keeps counting every commit: concentration measures how widely
+knowledge of the code is spread, and direct commits are part of that.
+
 Existing caches need **Backfill daily commits**, offered on Contributors and in
 Settings & sync. It re-reads the full default branch for repositories with an old
 commit-log format without repeating other endpoints. Cancelled or failed
