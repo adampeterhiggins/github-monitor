@@ -507,12 +507,19 @@ interface BarShapeProps {
   fillOpacity?: number | string;
   stroke?: string;
   cursor?: string;
+  segmentGap?: boolean;
 }
 
+/** Shorter segments are drawn whole: they have no pixel to spare. */
+const GAP_MIN_PX = 4;
+
 function BarShape(props: BarShapeProps) {
-  const { motionId = "", index = 0, x = 0, y = 0, width = 0, height = 0, radius, fill, fillOpacity, stroke, cursor } = props;
+  const { motionId = "", index = 0, x = 0, y = 0, width = 0, height = 0, radius, fill, fillOpacity, stroke, cursor, segmentGap } = props;
   if (!Number.isFinite(x + y + width + height) || width === 0 || height === 0) return null;
-  const d = barPath(x, y, width, height, radius);
+  // Off the end away from zero. A bar below the axis has a negative height and ends
+  // at y + height, so there it is the height alone that gives way.
+  const gap = segmentGap && Math.abs(height) >= GAP_MIN_PX ? 1 : 0;
+  const d = height > 0 ? barPath(x, y + gap, width, height - gap, radius) : barPath(x, y, width, height + gap, radius);
   return (
     <MorphPath
       className="recharts-rectangle"
@@ -552,11 +559,16 @@ function BarGrowOrigin({ scope }: { scope: string }) {
   return <style>{`.${scope} .recharts-bar-rectangles,.${scope} .chart-dense-bars{${css}}`}</style>;
 }
 
-/** Recharts' `Bar`, animated by the browser. */
-export function Bar(props: ComponentProps<typeof RechartsBar>) {
+/**
+ * Recharts' `Bar`, animated by the browser.
+ *
+ * `segmentGap` leaves a hairline between the segments of a stack, so two that wear
+ * the same colour, or nearly, still read as two.
+ */
+export function Bar({ segmentGap = false, ...props }: ComponentProps<typeof RechartsBar> & { segmentGap?: boolean }) {
   const motion = useContext(MotionContext);
   const id = useCssId();
-  const shape = useMemo(() => <BarShape motionId={id} />, [id]);
+  const shape = useMemo(() => <BarShape motionId={id} segmentGap={segmentGap} />, [id, segmentGap]);
   // Over budget, bars keep Recharts' own shape: they would not morph anyway, and
   // it draws a large chart faster than a custom one.
   return <RechartsBar {...props} isAnimationActive={false} shape={motion.morphBars ? shape : props.shape} />;

@@ -7,6 +7,8 @@ import {
 import { selectOwnershipPeople, type OwnershipIdentityIndex } from "../lib/ownershipIdentity";
 import type { OwnershipRevision } from "../lib/db/lineOwnership";
 import { useVizPalette } from "../lib/viz/useVizPalette";
+import type { EntityRef } from "../lib/viz/entityColors";
+import { useEntityColors } from "../lib/viz/useEntityColors";
 import { OTHER_COLOR, seriesColor, seriesColorCycled, type VizPalette } from "../lib/viz/palette";
 import { formatDate } from "../lib/agg/weeks";
 import { DonutChart, HeatMatrix, RankedBars, TreemapChart, type PartDatum } from "./charts";
@@ -48,12 +50,14 @@ function ageText(days: number | null): string {
 }
 
 /**
- * Ordinal bands step along the sequential ramp, youngest lightest. Other slices
- * use categorical slots by rank; past the eighth the treemap repeats hues, since
+ * Ordinal bands step along the sequential ramp, youngest lightest. People wear
+ * their own colours, as in every other chart. Languages, directories and files use
+ * categorical slots by rank; past the eighth the treemap repeats hues, since
  * every cell is labelled, and the other forms fold the tail into Other.
  */
-function sliceColor(palette: VizPalette, split: BreakdownSplit, slice: BreakdownSlice, index: number, cycle: boolean): string {
+function sliceColor(palette: VizPalette, split: BreakdownSplit, slice: BreakdownSlice, index: number, cycle: boolean, entityColor: (ref: EntityRef) => string): string {
   if (slice.key === "other" || slice.key === "age:none") return OTHER_COLOR[palette.mode];
+  if (slice.entity) return entityColor(slice.entity);
   if (split === "age") {
     const band = AGE_BANDS.findIndex((b) => b.key === slice.key);
     const steps = palette.sequential.length;
@@ -105,18 +109,21 @@ export function OwnershipInspector({ rows, identity, selectedLogins, repoId, onR
   }, [data, row, deferredSplit, deferredPrefix, identity, deferredLogins]);
   const stale = breakdown.isFetching || deferredSplit !== split || deferredPrefix !== prefix || deferredLogins !== selectedLogins;
 
-  const shown = useMemo(() => {
+  const folded = useMemo(() => {
     if (!result) return [];
-    const folded = deferredSplit === "age" ? result.slices : foldSlices(result.slices, KEEP[form], result.totalLines);
+    return deferredSplit === "age" ? result.slices : foldSlices(result.slices, KEEP[form], result.totalLines);
+  }, [result, deferredSplit, form]);
+  const entityColor = useEntityColors(folded.flatMap((slice) => slice.entity ?? []));
+  const shown = useMemo(() => {
     return folded.map((slice, i): PartDatum & { slice: BreakdownSlice } => ({
-      key: slice.key, name: slice.label, value: slice.lines, color: sliceColor(palette, deferredSplit, slice, i, form === "treemap"), slice,
+      key: slice.key, name: slice.label, value: slice.lines, color: sliceColor(palette, deferredSplit, slice, i, form === "treemap", entityColor), slice,
       detail: [
         { label: slice.files === 1 ? "file" : "files", value: full(slice.files) },
         ...(slice.people ? [{ label: slice.people === 1 ? "person" : "people", value: full(slice.people) }] : []),
         ...(slice.directory ? [{ label: "click to open", value: "↳" }] : []),
       ],
     }));
-  }, [result, deferredSplit, form, palette]);
+  }, [folded, deferredSplit, form, palette, entityColor]);
   const drill = (datum: PartDatum) => {
     const directory = (datum as PartDatum & { slice?: BreakdownSlice }).slice?.directory;
     if (!directory) return false;

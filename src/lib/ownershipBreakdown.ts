@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Identity } from "./lineOwnership";
-import type { OwnershipIdentityIndex } from "./ownershipIdentity";
+import { personEntity, type OwnershipIdentityIndex } from "./ownershipIdentity";
+import type { EntityRef } from "./viz/entityColors";
 
 /** One repository's saved HEAD cache, per file and per origin commit. */
 export interface OwnershipBreakdownData {
@@ -33,6 +34,8 @@ export interface BreakdownSlice {
   directory?: string;
   /** People: the account or unmatched key, for joining with other views. */
   personKey?: string;
+  /** People: whose colour the slice wears. */
+  entity?: EntityRef;
 }
 
 export interface OwnershipBreakdown {
@@ -139,7 +142,7 @@ export function breakdownOwnership(
   });
   const resolved = identity.people;
 
-  interface Acc { key: string; label: string; lines: number; credited: number; files: Set<number>; people: Set<number>; directory?: string; personKey?: string; byPerson: Map<number, number> }
+  interface Acc { key: string; label: string; lines: number; credited: number; files: Set<number>; people: Set<number>; directory?: string; personKey?: string; entity?: EntityRef; byPerson: Map<number, number> }
   const groups = new Map<string, Acc>();
   const group = (key: string, label: string, extra?: Partial<Acc>): Acc => {
     let acc = groups.get(key);
@@ -193,7 +196,7 @@ export function breakdownOwnership(
       if (split === "person") {
         for (const person of people) {
           const p = resolved[person] ?? identity.person(person);
-          const acc = group(`person:${p.key}`, p.label, { personKey: p.key });
+          const acc = group(`person:${p.key}`, p.label, { personKey: p.key, entity: personEntity(p) });
           acc.lines += portion;
           acc.credited += lines;
           acc.files.add(fileIndex);
@@ -222,7 +225,7 @@ export function breakdownOwnership(
     share: totalLines ? acc.lines / totalLines : 0,
     files: acc.files.size,
     people: acc.people.size,
-    ...(split === "person" ? { creditedLines: acc.credited, personKey: acc.personKey } : {}),
+    ...(split === "person" ? { creditedLines: acc.credited, personKey: acc.personKey, entity: acc.entity } : {}),
     ...(acc.directory ? { directory: acc.directory } : {}),
   }));
   slices.sort(split === "age"

@@ -256,6 +256,23 @@ CREATE TABLE IF NOT EXISTS saved_filters (
 );
 CREATE INDEX IF NOT EXISTS idx_saved_kind ON saved_filters (kind);
 
+-- The colour each repository, person and referrer wears in every chart.
+--
+-- Saved rather than worked out, so a colour never changes once given, and because
+-- the user can choose their own. clearAnalytics leaves this table alone for the
+-- same reason: clearing the cache and syncing again must not repaint every chart.
+CREATE TABLE IF NOT EXISTS entity_colors (
+  kind TEXT    NOT NULL,             -- repo | person | referrer
+  -- Repository id, lowercase login, or referring host.
+  key  TEXT    NOT NULL,
+  -- The colour it was given: an id in the palette, which is the one saved under
+  -- chart_palette in meta, or BUILT_IN_COLORS (src/lib/viz/entityColors.ts).
+  slot INTEGER NOT NULL,
+  -- The colour the user chose instead, if any.
+  picked INTEGER,
+  PRIMARY KEY (kind, key)
+);
+
 CREATE TABLE IF NOT EXISTS contributors (
   login      TEXT PRIMARY KEY,
   gh_id      INTEGER,

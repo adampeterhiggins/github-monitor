@@ -6,6 +6,7 @@ import {
   isBotPerson, normalizeEmail, normalizeName, OwnershipIdentityIndex, selectOwnershipPeople, toAccountIndex, withNoreplyLogins,
   type MatchSource, type OwnershipAccountIndex,
 } from "./ownershipIdentity";
+import type { EntityRef } from "./viz/entityColors";
 
 export interface Identity { name: string; email: string }
 export interface LineCredit { lines: number; people: Identity[] }
@@ -47,7 +48,7 @@ export interface OwnershipHistoryPoint {
 
 export interface OwnershipHistorySeries {
   data: Array<Record<string, number>>;
-  series: Array<{ key: string; label: string; slot: number | null }>;
+  series: Array<{ key: string; label: string; slot: number | null; entity?: EntityRef }>;
 }
 
 export type OwnershipHistorySplit = "people" | "repository" | "total";

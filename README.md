@@ -402,17 +402,37 @@ The card split is one control rather than one per card, and it is served by a
 single query grouped by (contributor, repository, week) — per-card fetching would
 mean a couple of dozen round trips to answer one question.
 
-The palette has eight categorical slots, assigned in fixed order and never
-cycled — a ninth colour would either repeat one already in use or be invented, and
-both make the chart lie about identity. So the eight largest contributors or
-repositories take the slots and the rest fold into a single muted **Other** band,
-which is honest about being an aggregate rather than posing as a category. The
-fold is total-preserving: `buildStacks` is tested to conserve the sum, to emit a
-row for weeks with no data so the axis has no holes, and to break ties
-deterministically so colours do not flicker between renders.
+The largest contributors or repositories are drawn on their own — eight unless you
+change *Show* — and the rest fold into a single muted **Other** band, which is honest
+about being an aggregate rather than posing as a category. "Largest" means by what is
+on screen: with all-time calculation and a short x-axis, a repository with nothing in
+the period is neither drawn nor listed. A running total does draw its whole past, so
+there it still is. The fold is total-preserving: `buildStacks` is tested to conserve
+the sum, to emit a row for weeks with no data so the axis has no holes, and to break
+ties deterministically so bands do not swap places between renders.
 
-Stacking is also the case the palette was validated for: neighbouring segments are
-the pairs that touch, and the adjacent-pair CVD and normal-vision gates both pass.
+Every repository, person and referrer has **a colour of its own**, the same in every
+chart and under every filter and period. Colours are handed out busiest first, saved
+in the database (so a backup carries them, and clearing the cache keeps them) and
+never change on their own. Click a legend swatch to choose a different one, or to add
+one to the palette. With more entities than colours some share: a busy one is paired
+with a quiet one rather than with its rival, and stacked bars keep a hairline between
+segments.
+
+**Colours** in a chart's Customise panel, or **Settings → Chart colours**, changes that
+for every chart:
+
+| Mode | What it does |
+|---|---|
+| Fixed | One colour per repository or person, everywhere. Some may share. The default |
+| No repeats | The same, but where two in a chart share, the smaller borrows a free colour |
+| By order | Colours follow the legend: the largest takes the first in the palette |
+
+A colour you chose for something is worn in every mode. The settings page also edits
+the palette itself: add, change, reorder and remove colours, each with a light and a
+dark version. It says when one is hard to tell from another, with normal vision or a
+colour vision deficiency, and suggests the ones furthest from the rest. Removing a
+colour gives whatever wore it another; nothing else moves.
 
 ## Filters
 
@@ -641,11 +661,14 @@ zero are dropped on write, since GitHub pads its series with empty weeks.
 
 ### Charts
 
-Series colors come from a palette validated with a CVD/contrast checker rather than
-picked by eye: adjacent-pair worst CVD ΔE 9.1 light / 8.4 dark, normal-vision ΔE
-19.6 / 19.3, both modes passing. Three light-mode slots sit below 3:1 contrast, which
-obligates a relief channel — so **every chart ships a table view** via the
-Chart/Table toggle, and no value is reachable only by telling two fills apart. Dark
+Colors come from palettes validated with a CVD/contrast checker rather than picked by
+eye, and there are two. Fixed measures (opened and merged, views and clones) use eight
+slots checked between neighbours: adjacent-pair worst CVD ΔE 9.1 light / 8.4 dark,
+normal-vision ΔE 19.6 / 19.3. Repositories and people start with 24 checked on every pair,
+since any two can touch: worst normal-vision ΔE 11.8 light / 10.3 dark, worst CVD ΔE
+5.5 / 4.7. That many cannot all clear the CVD target of 8, and some light slots sit
+below 3:1 contrast, which obligates a relief channel — so the legend and tooltip name
+every series and **every chart ships a table view** via the Chart/Table toggle. Dark
 mode is a separately selected palette, not a lightness flip.
 
 ## License

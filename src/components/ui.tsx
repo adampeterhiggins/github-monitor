@@ -271,8 +271,9 @@ export function parseSeriesLimit(value: string | null, fallback = "8"): string {
 /**
  * How many series a chart draws before folding the rest into "Other".
  *
- * The palette has eight validated categorical hues, so eight stays the default;
- * higher stops and "All" are offered anyway, and the colours repeat past eight.
+ * Eight stays the default: more bands than that are hard to tell apart however
+ * they are coloured. Higher stops and "All" are there for when it matters more to
+ * see every one.
  */
 export function SeriesLimitSlider({
   value,
