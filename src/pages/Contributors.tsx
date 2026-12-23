@@ -23,6 +23,7 @@ import {
   commitDailyByLoginRepo,
   commitDailyByRepo,
   commitDailyTotals,
+  commitDailyPersonBreakdown,
   commitDailyRepoBreakdown,
   commitsByPerson,
   contributorRepoBreakdown,
@@ -32,7 +33,6 @@ import {
   contributorRepoWeeklyAll,
   contributorWeeklyTotals,
   listContributorMeta,
-  prCommitsByPerson,
   repoLabel,
   repoWeekBounds,
   weeklyByRepo,
@@ -57,6 +57,7 @@ import {
   AGGREGATIONS as SHARED_AGGREGATIONS,
   applyReading,
   drawnSpan,
+  seriesSpan,
   isAggregation,
   type Aggregation,
   type Reading,
@@ -68,9 +69,10 @@ import {
   axisWeeksFor,
   formatDate,
   weekSpan,
-  weekStart,
 } from "../lib/agg/weeks";
 import { BySwitch, RepoMark, useBy, type By } from "../components/BySwitch";
+import { HideInactiveToggle, useHideInactive } from "../components/HideInactive";
+import { useLegendSelection } from "../components/legendSelection";
 import { CommitBackfillNotice } from "../components/CommitBackfillNotice";
 import { PrOnlyNote, PrOnlyToggle } from "../components/PrOnlyFilter";
 import { PageShell } from "../components/PageShell";
@@ -184,6 +186,7 @@ const DAY_MS = DAY_SECONDS * 1000;
 
 /** Shared, so a card with nothing on its other side gets the same list each render. */
 const NONE: Array<number | string> = [];
+const NO_ROWS: ReadonlyMap<number, WeekPoint> = new Map();
 
 /**
  * The controls an expanded card shows, handed down out of band.
@@ -358,8 +361,6 @@ export function Contributors() {
   );
   /** Leave the folded Other band undrawn; it still counts in every share and total. */
   const [hideOther, setHideOther] = useState(() => localStorage.getItem("github-monitor.hideOther") === "true");
-  /** Series switched off via the legend. Empty means everything is shown. */
-  const [activeKeys, setActiveKeys] = useState<Set<string>>(new Set());
 
   /** How many series a breakdown draws before folding the rest into "Other". */
   const [seriesLimit, setSeriesLimit] = useState<string>(
@@ -433,6 +434,7 @@ export function Contributors() {
    * query, so this is not a state to restore two dozen of on every visit.
    */
   const [showNumbers, setShowNumbers] = useState(false);
+  const [hideInactive, setHideInactive] = useHideInactive();
 
   const queryRange = scope.dataRange;
   /**
@@ -445,13 +447,20 @@ export function Contributors() {
    */
   const windowFromDay = Math.floor(scope.range.fromMs / DAY_MS);
   const windowToDay = Math.floor(scope.range.toMs / DAY_MS);
-  const xAxisWindow = useMemo(
+  const periodWindow = useMemo(
     () =>
       scope.xAxisOnly && period !== "all"
         ? { fromMs: windowFromDay * DAY_MS, toMs: (windowToDay + 1) * DAY_MS - 1 }
         : null,
     [scope.xAxisOnly, period, windowFromDay, windowToDay],
   );
+  /**
+   * Set only for a reading that carries earlier history into the period: a running
+   * total, a trend, a change. "Each month" has nothing to carry, so it is worked
+   * out over the period alone — otherwise the first and last bars would count
+   * the whole of a month that is only partly selected.
+   */
+  const xAxisWindow = aggregation === "period" ? null : periodWindow;
 
   const totals = useScopedQuery(
     "contrib-totals",
@@ -566,12 +575,10 @@ export function Contributors() {
 
   /**
    * The daily sources, used per day and for PR-only counts. Same row shapes as the
-   * weekly ones above, so everything below swaps one for the other. The window is
-   * the weeks on screen, so a card's weekly totals and its daily chart cover the
-   * same days.
+   * weekly ones above, so everything below swaps one for the other. They cover
+   * exactly the period's days, not the whole weeks it falls in.
    */
-  const fromDay = queryRange.fromWeek;
-  const toDay = queryRange.toWeek + WEEK_SECONDS - DAY_SECONDS;
+  const { firstDay: fromDay, lastDay: toDay } = queryRange;
   const dailyTotals = useScopedQuery(
     "contrib-daily-totals",
     scope,
@@ -615,24 +622,26 @@ export function Contributors() {
     [daily, fromDay, toDay, dailyTotals.data],
   );
 
-  /** Full calculation axis: all history in x-axis-only mode, or the selected period otherwise. */
-  const fullAxis = daily ? fullAxisDays : fullAxisWeeks;
+  /** Every bucket loaded: all history in x-axis-only mode, or the selected period otherwise. */
+  const loadedAxis = daily ? fullAxisDays : fullAxisWeeks;
   const bucketStep = daily ? DAY_SECONDS : WEEK_SECONDS;
 
-  /** The buckets visible on screen before any brush zoom. */
+  /** The buckets in the selected period, before any brush zoom. */
   const axis = useMemo(() => {
-    if (!xAxisWindow) return fullAxis;
-    return fullAxis.filter(
-      (w) => w * 1000 <= xAxisWindow.toMs && (w + bucketStep) * 1000 > xAxisWindow.fromMs,
+    if (!periodWindow) return loadedAxis;
+    return loadedAxis.filter(
+      (w) => w * 1000 <= periodWindow.toMs && (w + bucketStep) * 1000 > periodWindow.fromMs,
     );
-  }, [fullAxis, xAxisWindow, bucketStep]);
+  }, [loadedAxis, periodWindow, bucketStep]);
+  /** What the charts calculate over, which is more than the period only when `xAxisWindow` is set. */
+  const fullAxis = xAxisWindow ? loadedAxis : axis;
 
   const axisWeeks = useMemo(() => {
-    if (!xAxisWindow) return fullAxisWeeks;
+    if (!periodWindow) return fullAxisWeeks;
     return fullAxisWeeks.filter(
-      (w) => w * 1000 <= xAxisWindow.toMs && (w + WEEK_SECONDS) * 1000 > xAxisWindow.fromMs,
+      (w) => w * 1000 <= periodWindow.toMs && (w + WEEK_SECONDS) * 1000 > periodWindow.fromMs,
     );
-  }, [fullAxisWeeks, xAxisWindow]);
+  }, [fullAxisWeeks, periodWindow]);
 
   const masterSeries = useMemo(() => {
     const rows = daily ? dailyTotals.data : totals.data;
@@ -650,7 +659,7 @@ export function Contributors() {
    * contributor split reuses `perLogin` rather than issuing a second query.
    */
   const orgStack = useMemo(() => {
-    const rankWithin = drawnSpan(fullAxis, xAxisWindow, granularity, reading);
+    const span = seriesSpan(axis, bucketStep, aggregation, hideInactive, drawnSpan(fullAxis, xAxisWindow, granularity, reading));
     if (breakdown === "contributor") {
       return buildStacks({
         rows: (daily ? dailyByLogin.data : perLogin.data) ?? [],
@@ -660,7 +669,7 @@ export function Contributors() {
         labelOf: (r) => r.login,
         valueOf: (r) => metricValue(r, metric),
         entity: "person",
-        rankWithin,
+        ...span,
         rankBy: signedMetric ? Math.abs : undefined,
         maxSeries,
       });
@@ -674,7 +683,7 @@ export function Contributors() {
         labelOf: (r) => shortRepo(r.full_name),
         valueOf: (r) => metricValue(r, metric),
         entity: "repo",
-        rankWithin,
+        ...span,
         rankBy: signedMetric ? Math.abs : undefined,
         maxSeries,
       });
@@ -687,6 +696,9 @@ export function Contributors() {
     dailyByLogin.data,
     byRepoWeekly.data,
     dailyByRepo.data,
+    axis,
+    bucketStep,
+    hideInactive,
     fullAxis,
     xAxisWindow,
     granularity,
@@ -772,17 +784,16 @@ export function Contributors() {
     setSelection({ key: brushKey, startIndex, endIndex });
   }, [brushKey, lastChartIndex, resetZoom]);
 
+  /** The commit log fills in on the next sync; until then per day has nothing to draw. */
+  const dailyMissing =
+    !prOnly && daily && dailyTotals.data != null && dailyTotals.data.length === 0 && (totals.data?.length ?? 0) > 0;
   /**
-   * Weeks the card totals cover. Zoomed per day, these are the weeks the visible
-   * days fall in: GitHub's line counts are weekly, so a window that starts
-   * mid-week still counts that whole week's commits and lines. Unzoomed it is the
-   * whole period, as per week — the commit log may start later than the stats.
+   * What every number on the page is counted from and over: the same source and
+   * the same buckets as the charts, within the period and any zoom. The weekly
+   * stats stand in for a daily log that has not been synced yet.
    */
-  const visibleWeeks = useMemo(() => {
-    if (!daily) return visibleAxis;
-    if (!cardsZoomed) return axisWeeks;
-    return [...new Set(visibleAxis.map((day) => weekStart(day * 1000)))];
-  }, [daily, cardsZoomed, visibleAxis, axisWeeks]);
+  const countByDay = daily && !dailyMissing;
+  const countAxis = dailyMissing ? axisWeeks : visibleAxis;
 
   /**
    * The rows behind each card, weekly and daily. Built from the query results
@@ -804,15 +815,38 @@ export function Contributors() {
     [byRepos, dailyByRepo.data, dailyByLogin.data],
   );
 
-  /** The buckets card totals and the headline total are summed over. In x-axis-only mode, all of them. */
-  const totalBuckets = xAxisWindow ? (prOnly ? fullAxis : fullAxisWeeks) : prOnly ? visibleAxis : visibleWeeks;
+  /**
+   * Everyone who could have a card, in the period or not: committed at some point
+   * to a selected repository, and within the contributor filter.
+   */
+  const known = useMemo(() => {
+    const wanted = scope.logins ? new Set(scope.logins.map((l) => l.toLowerCase())) : null;
+    const out = new Map<string, string>();
+    if (byRepos) {
+      for (const r of repoExtents.data ?? []) {
+        const id = String(r.repo_id);
+        if (wanted && !relatedById.get(id)?.some((l) => wanted.has(String(l).toLowerCase()))) continue;
+        out.set(id, id);
+      }
+    } else {
+      for (const r of personExtents.data ?? []) {
+        const id = r.login.toLowerCase();
+        if (!wanted || wanted.has(id)) out.set(id, r.login);
+      }
+    }
+    return out;
+  }, [byRepos, scope.logins, repoExtents.data, personExtents.data, relatedById]);
 
-  const cards = useMemo(() => {
+  const allCards = useMemo(() => {
     const metaByLogin = new Map(meta.data?.map((m) => [m.login.toLowerCase(), m]) ?? []);
     const repoById = new Map(repos.map((r) => [String(r.id), r]));
-    const out: CardItem[] = [];
+    const active: CardItem[] = [];
+    const quiet: CardItem[] = [];
+    const source = countByDay ? dailyCards : weeklyCards;
+    const unseen = [...known].filter(([id]) => !source.has(id)).map(([id, name]) => [id, { name, rows: NO_ROWS }] as const);
 
-    for (const [id, { name, rows }] of prOnly ? dailyCards : weeklyCards) {
+    for (const [id, { name, rows }] of [...source, ...unseen]) {
+      let seen = false;
       let commits = 0;
       let additions = 0;
       let deletions = 0;
@@ -820,8 +854,12 @@ export function Contributors() {
       // Totals are summed over the visible window too, so the figures on a card
       // always describe the chart beside them — which is what makes brushing
       // useful rather than confusing.
-      for (const week of totalBuckets) {
+      for (const week of countAxis) {
         const row = rows.get(week);
+        if (!row) continue;
+        // Not the total: additions and deletions can cancel to nothing over a
+        // window that was anything but quiet.
+        if (metricValue(row, metric) !== 0) seen = true;
         commits += Number(row?.commits ?? 0);
         additions += Number(row?.additions ?? 0);
         deletions += Number(row?.deletions ?? 0);
@@ -829,7 +867,7 @@ export function Contributors() {
 
       const repo = byRepos ? repoById.get(id) : undefined;
       const person = byRepos ? undefined : metaByLogin.get(id);
-      out.push({
+      (seen ? active : quiet).push({
         id,
         kind: by,
         name: byRepos ? (repo ? repoLabel(repo, multipleOrgs) : shortRepo(name)) : name,
@@ -843,61 +881,22 @@ export function Contributors() {
     }
 
     /* Rank by the selected contribution type, as the repo-level page does, so the
-       order changes with the window — which is the point. Cards are dropped only
-       when the metric is actually nothing: net is signed, and a card that removed
-       more than it added is not an absence. */
-    return out.filter((c) => c[metric] !== 0).sort((a, b) => b[metric] - a[metric]);
-  }, [by, byRepos, dailyCards, weeklyCards, meta.data, repos, multipleOrgs, totalBuckets, metric, prOnly]);
+       order changes with the window — which is the point. The quiet ones follow
+       by name, since they have nothing to rank. */
+    active.sort((a, b) => b[metric] - a[metric]);
+    quiet.sort((a, b) => a.name.localeCompare(b.name));
+    return { active, quiet };
+  }, [by, byRepos, dailyCards, weeklyCards, known, meta.data, repos, multipleOrgs, countByDay, countAxis, metric]);
+  const cards = useMemo(
+    () => (hideInactive ? allCards.active : [...allCards.active, ...allCards.quiet]),
+    [allCards, hideInactive],
+  );
 
   /** Nothing has arrived yet for the side just chosen, as opposed to there being nothing. */
-  const cardSource = byRepos ? (prOnly ? dailyByRepo : byRepoWeekly) : prOnly ? dailyByLogin : perLogin;
+  const cardSource = byRepos ? (countByDay ? dailyByRepo : byRepoWeekly) : countByDay ? dailyByLogin : perLogin;
   const cardsPending = cardSource.data == null && cardSource.isFetching;
 
-  /**
-   * Keep the legend selection to series that still exist.
-   *
-   * A selection is a set of keys, and every control on the page can change which
-   * keys there are — a different breakdown, a lower limit folding the tail into
-   * "Other", a narrower repository or period selection dropping someone from the
-   * data entirely. A key left behind is unreachable: it is not in the legend, so
-   * there is nothing to click to remove it, and until it goes the chart counts
-   * itself filtered and dims everything that is still there.
-   *
-   * Pruning is enough on its own — no separate reset. Emptying the set is exactly
-   * what "the thing you had selected is gone" should mean, and a metric change,
-   * which leaves the keys alone, now keeps your selection rather than dropping it.
-   */
-  const seriesKeys = useMemo(() => orgChart.series.map((sr) => sr.key), [orgChart.series]);
-
-  useEffect(() => {
-    setActiveKeys((prev) => {
-      if (prev.size === 0) return prev;
-      const present = new Set(seriesKeys);
-      const next = new Set([...prev].filter((k) => present.has(k)));
-      // Same identity when nothing was stale, or this would re-render forever.
-      return next.size === prev.size ? prev : next;
-    });
-  }, [seriesKeys]);
-
-  /**
-   * Legend selection: the first click isolates, later clicks build a set.
-   *
-   * From nothing selected, clicking picks that one series out — which is what you
-   * want nine times in ten, and the reason it is not "hide the thing I clicked".
-   * After that a click adds an unselected series or removes a selected one, and
-   * emptying the set returns to everything, the state it started in.
-   */
-  const toggleKey = useCallback(
-    (key: string) =>
-      setActiveKeys((prev) => {
-        if (prev.size === 0) return new Set([key]);
-        const next = new Set(prev);
-        if (next.has(key)) next.delete(key);
-        else next.add(key);
-        return next;
-      }),
-    [],
-  );
+  const { activeKeys, toggleKey } = useLegendSelection(orgChart.series);
 
   const cardAxisWindow = useMemo(() => {
     if (!xAxisWindow || !settledRange) return xAxisWindow;
@@ -960,9 +959,9 @@ export function Contributors() {
     }
     const out = new Map<string, ReturnType<typeof buildStacks>>();
     // Only a running total draws what came before the buckets on screen.
-    const rankWithin = drawnSpan(
+    const span = seriesSpan(visibleAxis, bucketStep, aggregation, hideInactive, drawnSpan(
       cumulative ? cardBuckets.all : cardBuckets.buckets, cardAxisWindow, granularity, reading,
-    );
+    ));
     for (const [id, rows] of rowsById) {
       out.set(
         id,
@@ -974,7 +973,7 @@ export function Contributors() {
           labelOf: (r) => (byRepos ? r.login : shortRepo(r.full_name)),
           valueOf: (r) => metricValue(r, metric),
           entity: byRepos ? "person" : "repo",
-          rankWithin,
+          ...span,
           rankBy: signedMetric ? Math.abs : undefined,
           maxSeries,
           baselineBefore: cumulative && cardBuckets.cut != null ? cardBuckets.cut : undefined,
@@ -982,7 +981,7 @@ export function Contributors() {
       );
     }
     return out;
-  }, [cardSplit, byRepos, shownCards, daily, cardRepoWeekly.data, dailyCardRepo.data, cardBuckets, cardAxisWindow, granularity, reading, metric, signedMetric, maxSeries, cumulative]);
+  }, [cardSplit, byRepos, shownCards, daily, cardRepoWeekly.data, dailyCardRepo.data, cardBuckets, cardAxisWindow, visibleAxis, bucketStep, hideInactive, granularity, reading, metric, signedMetric, maxSeries, cumulative]);
 
   /**
    * Every visible card's chart, plus the bounds that fit all of them.
@@ -1056,6 +1055,9 @@ export function Contributors() {
    */
   const readingChanged = aggregation !== "period" || bucket !== "week";
   const viewChanged = breakdown !== "none" || shape !== "bar" || readingChanged || yAxis !== "full" || hideOther;
+
+  /** Whether an "Other" band can exist: from the limit, or from who was quiet in the period. */
+  const mayFold = seriesLimit !== "all" || (hideInactive && xAxisWindow != null);
 
   /** Reading and bucket size, shared by the headline chart and an expanded card. */
   const timelineReading = (
@@ -1133,9 +1135,10 @@ export function Contributors() {
           />
         </LabeledControl>
         <ColorModeControl />
+        <HideInactiveToggle value={hideInactive} onChange={setHideInactive} />
         <Checkbox
           checked={hideOther}
-          disabled={seriesLimit === "all" || cardSplit === "none"}
+          disabled={!mayFold || cardSplit === "none"}
           onChange={(v: boolean) => persist("github-monitor.hideOther", v, setHideOther)}
           label={<span className="text-ink-secondary" title="Other stays in every share and total; it is only not drawn">Hide Other</span>}
         />
@@ -1193,22 +1196,15 @@ export function Contributors() {
     return masterSeries.filter((row) => buckets.has(row.week) && row.value !== 0);
   }, [masterSeries, visibleAxis]);
   /** From the totals rather than the cards, so it does not depend on which side they show. */
-  const grandTotal = useMemo(() => {
-    const byBucket = new Map(((prOnly ? dailyTotals.data : totals.data) ?? []).map((r) => [r.week, r]));
-    return totalBuckets.reduce((a, week) => a + metricValue(byBucket.get(week), metric), 0);
-  }, [prOnly, dailyTotals.data, totals.data, totalBuckets, metric]);
-  /**
-   * What the bars on screen add up to, when the total beside them covers all time.
-   * Counted from the buckets drawn, so it follows the brush and a month that only
-   * partly falls in the period counts whole, as its bar does.
-   */
-  const shownTotal = useMemo(() => {
-    if (!xAxisWindow) return null;
-    const drawn = new Set(
-      orgChart.data.slice(brushRange.startIndex, brushRange.endIndex + 1).map((row) => row.week),
-    );
-    return masterSeries.reduce((a, d) => (drawn.has(bucketStart(d.week, granularity)) ? a + d.value : a), 0);
-  }, [xAxisWindow, orgChart.data, brushRange, masterSeries, granularity]);
+  const periodTotal = useMemo(() => {
+    const byBucket = new Map(((countByDay ? dailyTotals.data : totals.data) ?? []).map((r) => [r.week, r]));
+    return countAxis.reduce((a, week) => a + metricValue(byBucket.get(week), metric), 0);
+  }, [countByDay, dailyTotals.data, totals.data, countAxis, metric]);
+  /** For scale beside the period's own, where all of history is loaded anyway. */
+  const allTimeTotal = useMemo(() => {
+    if (!periodWindow) return null;
+    return ((countByDay ? dailyTotals.data : totals.data) ?? []).reduce((a, r) => a + metricValue(r, metric), 0);
+  }, [periodWindow, countByDay, dailyTotals.data, totals.data, metric]);
   const valueLabel =
     aggregation === "trend" || aggregation === "change"
       ? `${metricLabel(metric).toLowerCase()} per ${{ day: "day", week: "week", month: "month", quarter: "quarter" }[granularity]}`
@@ -1269,9 +1265,7 @@ export function Contributors() {
     withRate: `Cumulative by ${grain}, with the ${windowLabel} beneath`,
   }[aggregation];
   const bucketEnd = (start: number) => (start + (daily ? DAY_SECONDS : WEEK_SECONDS)) * 1000 - 1;
-  /** The commit log fills in on the next sync; until then per day has nothing to draw. */
-  const dailyMissing =
-    !prOnly && daily && dailyTotals.data != null && dailyTotals.data.length === 0 && (totals.data?.length ?? 0) > 0;
+  const periodStart = period === "all" ? axis[0] ?? 0 : daily ? scope.range.firstDay : scope.range.fromWeek;
 
   return (
     <PageShell
@@ -1325,8 +1319,8 @@ export function Contributors() {
                     orgChart.data[brushRange.endIndex].week, granularity,
                   )}`
                 : xAxisWindow
-                  ? `${readingLabel} (all-time calculation, x-axis ${formatDate(xAxisWindow.fromMs)} to ${formatDate(xAxisWindow.toMs)})`
-                  : `${readingLabel} from ${formatDate(scope.range.fromWeek * 1000)} to ${formatDate(
+                  ? `${readingLabel} from ${formatDate(xAxisWindow.fromMs)} to ${formatDate(xAxisWindow.toMs)}, carried on from all earlier history`
+                  : `${readingLabel} from ${formatDate(periodStart * 1000)} to ${formatDate(
                       daily && axis.length > 0
                         ? bucketEnd(axis[axis.length - 1])
                         : scope.range.toWeek * 1000 + WEEK_SECONDS * 1000 - 1,
@@ -1360,9 +1354,10 @@ export function Contributors() {
                   />
                 </LabeledControl>
                 <ColorModeControl />
+                <HideInactiveToggle value={hideInactive} onChange={setHideInactive} />
                 <Checkbox
                   checked={hideOther}
-                  disabled={seriesLimit === "all" || breakdown === "none"}
+                  disabled={!mayFold || breakdown === "none"}
                   onChange={(v: boolean) => persist("github-monitor.hideOther", v, setHideOther)}
                   label={<span className="text-ink-secondary" title="Other stays in every share and total; it is only not drawn">Hide Other</span>}
                 />
@@ -1409,9 +1404,9 @@ export function Contributors() {
                 </Button>
               ) : null}
               <span className="mr-1 text-[12px] tabular text-ink-secondary">
-                {shownTotal != null
-                  ? `${full(shownTotal)} shown · ${full(grandTotal)} all-time`
-                  : `${full(grandTotal)} total`}
+                {allTimeTotal != null
+                  ? `${full(periodTotal)} ${zoomed ? "in selection" : "in this period"} · ${full(allTimeTotal)} all-time`
+                  : `${full(periodTotal)} total`}
               </span>
             </>
           }
@@ -1465,29 +1460,22 @@ export function Contributors() {
           <div className="flex min-w-0 flex-wrap items-center gap-3">
             <BySwitch label="Cards show" value={by} onChange={setBy} />
             <p className="text-[12px] text-ink-secondary">
-              {xAxisWindow
-                ? cardsZoomed
-                  ? "Cards show all-time totals; charts zoomed to the brushed x-axis."
-                  : "Cards show all-time totals; x-axis filtered to the selected period."
-                : cardsZoomed
-                  ? daily && !prOnly
-                    ? `Cards chart the selected ${full(visibleAxis.length)} day${
-                        visibleAxis.length === 1 ? "" : "s"
-                      }; their totals and ranking cover the ${full(visibleWeeks.length)} week${
-                        visibleWeeks.length === 1 ? "" : "s"
-                      } those days fall in.`
-                    : prOnly
-                      ? `Cards cover the selected ${full(visibleAxis.length)} days; totals and ranking change with it.`
-                      : `Cards cover the selected window (${full(visibleWeeks.length)} week${
-                          visibleWeeks.length === 1 ? "" : "s"
-                        }), so totals and ranking change with it.`
-                  : "Cards cover the whole period."}
+              {`Numbers and ranking cover ${
+                cardsZoomed
+                  ? `the selected ${full(countAxis.length)} ${countByDay ? "day" : "week"}${countAxis.length === 1 ? "" : "s"}`
+                  : period === "all"
+                    ? "all time"
+                    : countByDay ? "the selected period" : "the weeks the selected period falls in"
+              }.${xAxisWindow ? " Charts carry on from all earlier history." : ""}`}
               {cardSplit === "split" && (daily ? dailyCardRepo : cardRepoWeekly).isFetching
                 ? " Loading splits…"
                 : ""}
             </p>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1.5">
+              <HideInactiveToggle value={hideInactive} onChange={setHideInactive} count={allCards.quiet.length} />
+            </span>
             <Segmented
               ariaLabel="Card y-axis scale"
               value={sharedScale ? "shared" : "own"}
@@ -1521,7 +1509,11 @@ export function Contributors() {
         ) : cards.length === 0 ? (
           <EmptyState
             title="No contributions in this period"
-            body="Try a longer period, or widen the repository selection."
+            body={
+              allCards.quiet.length > 0
+                ? "Try a longer period, or untick “Hide inactive” to see who was quiet."
+                : "Try a longer period, or widen the repository selection."
+            }
           />
         ) : (
           <>
@@ -1540,6 +1532,9 @@ export function Contributors() {
                     view={cardView}
                     showNumbers={showNumbers}
                     prOnly={prOnly}
+                    byDay={countByDay}
+                    from={countAxis[0] ?? 0}
+                    to={countAxis[countAxis.length - 1] ?? -1}
                     span={spanById.get(c.id) ?? null}
                     related={relatedById.get(c.id) ?? NONE}
                     onSetPeriod={setPeriod}
@@ -1643,6 +1638,9 @@ const CardView = memo(function CardView({
   view,
   showNumbers,
   prOnly,
+  byDay,
+  from,
+  to,
   span,
   related,
   onSetPeriod,
@@ -1677,6 +1675,10 @@ const CardView = memo(function CardView({
   showNumbers: boolean;
   /** Count only commits a PR introduced, as the card's chart and totals do. */
   prOnly: boolean;
+  /** What the card's totals are counted from and over, so its breakdown adds up to them. */
+  byDay: boolean;
+  from: number;
+  to: number;
   /** The period covering this card's whole history, or null if it has none. */
   span: { from: number; to: number } | null;
   /** A person's repositories or a repository's people, across the cache rather than the selection. */
@@ -1687,28 +1689,24 @@ const CardView = memo(function CardView({
   const scope = useScope();
   const [expanded, setExpanded] = useState(false);
 
-  /**
-   * The weekly stats know nothing of PRs, so PR-only reads the daily log over
-   * the same weeks: from the first one's Sunday to the last one's Saturday.
-   */
   const isRepo = card.kind === "repos";
   const breakdown = useScopedQuery(
     `contrib-numbers-${card.kind}-${card.id}`,
     scope,
     async (db): Promise<Array<{ name: string; commits: number; additions: number; deletions: number }>> => {
-      const { fromWeek, toWeek } = scope.dataRange;
       if (isRepo) {
-        const people = await (prOnly ? prCommitsByPerson : commitsByPerson)(
-          db, [Number(card.id)], fromWeek, toWeek, scope.logins,
-        );
+        const ids = [Number(card.id)];
+        const people = byDay
+          ? await commitDailyPersonBreakdown(db, ids, from, to, scope.logins, prOnly)
+          : await commitsByPerson(db, ids, from, to, scope.logins);
         return people.map((r) => ({ ...r, name: r.login }));
       }
-      const theirs = prOnly
-        ? await commitDailyRepoBreakdown(db, card.id, scope.repoIds, fromWeek, toWeek + WEEK_SECONDS - DAY_SECONDS)
-        : await contributorRepoBreakdown(db, card.id, scope.repoIds, fromWeek, toWeek);
+      const theirs = byDay
+        ? await commitDailyRepoBreakdown(db, card.id, scope.repoIds, from, to, prOnly)
+        : await contributorRepoBreakdown(db, card.id, scope.repoIds, from, to);
       return theirs.map((r) => ({ ...r, name: r.full_name }));
     },
-    { enabled: scope.ready && showNumbers, key: String(prOnly), useDataRange: true },
+    { enabled: scope.ready && showNumbers, key: `${prOnly}:${byDay}:${from}:${to}` },
   );
 
   const menu = (
@@ -1757,6 +1755,7 @@ const CardView = memo(function CardView({
      height it was authored at, so there is nothing to keep in step. Kept across
      renders while what it draws is unchanged, so the card can re-render — its menu
      opening, its breakdown arriving — without redrawing the chart. */
+  const { activeKeys, toggleKey } = useLegendSelection(chart.series);
   const graph = useMemo(
     () =>
       view.shape === "bar" && !chart.split ? (
@@ -1783,6 +1782,8 @@ const CardView = memo(function CardView({
           valueLabel={view.valueLabel}
           unit={view.unit}
           labelOf={(week) => bucketLabel(week, view.granularity)}
+          activeKeys={activeKeys}
+          onToggleKey={toggleKey}
           yMax={yMax}
           yMin={yMin}
           yFit={view.yFit}
@@ -1790,7 +1791,7 @@ const CardView = memo(function CardView({
           downsample={view.smooth ? "level" : "peak"}
         />
       ),
-    [chart, view, metric, yMax, yMin],
+    [chart, view, metric, yMax, yMin, activeKeys, toggleKey],
   );
 
   return (

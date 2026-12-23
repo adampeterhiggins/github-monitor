@@ -70,6 +70,12 @@ export interface StackInput<T> {
    * the data, so readings that look back beyond the window stay right.
    */
   rankWithin?: { from: number; to: number };
+  /**
+   * Entities with nothing in `rankWithin` but something in here are folded into
+   * "Other" rather than left out. For a running total that hides whoever was quiet
+   * in the period: their past is still part of its height.
+   */
+  foldWithin?: { from: number; to: number };
 }
 
 export function buildStacks<T>({
@@ -84,8 +90,9 @@ export function buildStacks<T>({
   baselineBefore,
   entity,
   rankWithin,
+  foldWithin,
 }: StackInput<T>): StackResult {
-  const totals = new Map<string, { label: string; total: number; seen: boolean }>();
+  const totals = new Map<string, { label: string; total: number; seen: boolean; quiet: boolean }>();
   // key -> week -> value
   const byKey = new Map<string, Map<number, number>>();
 
@@ -98,7 +105,7 @@ export function buildStacks<T>({
     const counts = rankWithin == null || (at >= rankWithin.from && at < rankWithin.to);
     let entry = totals.get(key);
     if (!entry) {
-      entry = { label: labelOf(row), total: 0, seen: false };
+      entry = { label: labelOf(row), total: 0, seen: false, quiet: false };
       totals.set(key, entry);
     }
     if (counts) {
@@ -106,6 +113,8 @@ export function buildStacks<T>({
       // Kept apart from the total: additions and deletions can cancel to nothing
       // over a window that was anything but quiet.
       entry.seen = true;
+    } else if (foldWithin && at >= foldWithin.from && at < foldWithin.to) {
+      entry.quiet = true;
     }
 
     let weekMap = byKey.get(key);
@@ -124,7 +133,10 @@ export function buildStacks<T>({
     .sort((a, b) => rankBy(b.total) - rankBy(a.total) || a.key.localeCompare(b.key));
 
   const top = ranked.slice(0, maxSeries);
-  const folded = ranked.slice(maxSeries);
+  const folded = [
+    ...ranked.slice(maxSeries),
+    ...[...totals].filter(([, v]) => !v.seen && v.quiet).map(([key, v]) => ({ key, label: v.label, total: v.total })),
+  ];
 
   const series: StackSeries[] = top.map((entry, index) => ({
     key: entry.key,

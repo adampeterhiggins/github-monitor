@@ -12,7 +12,7 @@ import { useApp } from "../lib/state/app";
 import { BySwitch, useBy } from "../components/BySwitch";
 import { CommitBackfillNotice } from "../components/CommitBackfillNotice";
 import { PrOnlyNote, PrOnlyToggle } from "../components/PrOnlyFilter";
-import { axisWeeksFor, formatDate } from "../lib/agg/weeks";
+import { axisWeeksFor, commitBounds, formatDate } from "../lib/agg/weeks";
 import { PageShell } from "../components/PageShell";
 import { DivergingWeekly, RankedBars } from "../components/charts";
 import { ReadingChart, ReadingOptions, useReading } from "../components/ReadingChart";
@@ -34,7 +34,7 @@ export function CodeFrequency() {
     scope,
     (db) =>
       (prOnly ? prCodeFrequencyWeekly : codeFrequencyWeekly)(
-        db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek, scope.logins,
+        db, scope.repoIds, ...commitBounds(scope.range, prOnly), scope.logins,
       ),
     { key: String(prOnly) },
   );
@@ -49,12 +49,12 @@ export function CodeFrequency() {
     "code-frequency-by",
     scope,
     async (db) => {
-      const { fromWeek, toWeek } = scope.range;
+      const [from, to] = commitBounds(scope.range, prOnly);
       const rows = byRepos
-        ? (await (prOnly ? prCodeFrequencyByRepo : codeFrequencyByRepo)(db, scope.repoIds, fromWeek, toWeek, scope.logins)).map(
+        ? (await (prOnly ? prCodeFrequencyByRepo : codeFrequencyByRepo)(db, scope.repoIds, from, to, scope.logins)).map(
             (r) => ({ ...r, key: String(r.id), name: r.full_name }),
           )
-        : (await (prOnly ? prCommitsByPerson : commitsByPerson)(db, scope.repoIds, fromWeek, toWeek, scope.logins)).map(
+        : (await (prOnly ? prCommitsByPerson : commitsByPerson)(db, scope.repoIds, from, to, scope.logins)).map(
             (r) => ({ ...r, key: r.login.toLowerCase(), name: r.login }),
           );
       return rows
@@ -125,8 +125,8 @@ export function CodeFrequency() {
           title="Additions and deletions over time"
           subtitle={
             prOnly
-              ? `Weekly lines from PR commits, ${formatDate(scope.range.fromWeek * 1000)} to ${formatDate(
-                  scope.range.toWeek * 1000,
+              ? `Weekly lines from PR commits, ${formatDate(scope.range.firstDay * 1000)} to ${formatDate(
+                  scope.range.lastDay * 1000,
                 )}`
               : scope.filteredByUser
               ? `Weekly, attributed to the selected contributors — totals may sit slightly below the unfiltered view, which counts all default-branch changes including any GitHub could not attribute to an account`

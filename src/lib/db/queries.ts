@@ -912,6 +912,7 @@ export async function commitDailyRepoBreakdown(
   repoIds: readonly number[],
   fromDay: number,
   toDay: number,
+  prOnly: boolean,
 ): Promise<Array<{ full_name: string; commits: number; additions: number; deletions: number }>> {
   const p = new Params();
   const who = p.add(login);
@@ -927,8 +928,7 @@ export async function commitDailyRepoBreakdown(
      JOIN repos r ON r.id = cl.repo_id
      WHERE LOWER(cl.login) = LOWER(${who})
        AND cl.day >= ${from} AND cl.day <= ${to}
-       AND cl.repo_id IN ${ids}
-       AND cl.is_pr = 1
+       AND cl.repo_id IN ${ids}${prOnly ? " AND cl.is_pr = 1" : ""}
      GROUP BY r.full_name
      ORDER BY commits DESC`,
     p.values,
@@ -1226,6 +1226,7 @@ export async function commitsByRepo(
      JOIN repos r ON r.id = cw.repo_id
      WHERE cw.week >= ${from} AND cw.week <= ${to} AND cw.repo_id IN ${ids}${loginClause}
      GROUP BY r.id, r.full_name
+     HAVING commits > 0
      ORDER BY commits DESC`,
     p.values,
   );
@@ -1316,38 +1317,36 @@ export async function listRepoSummaries(
 /* ── PR commits only ───────────────────────────────────────────────────────
    Weekly counterparts of the stats queries the other pages use, read from the
    daily log with only commits a merged PR introduced. The weekly stats cannot
-   tell those apart. Weeks are inclusive, Sunday to Saturday, and keyed by their
-   Sunday so rows line up with the stats-backed views. As in those views, a
-   co-authored commit counts once for each credited account. */
-
-/** The last log day inside a week range. */
-const lastDay = (toWeek: number) => toWeek + 6 * 86400;
+   tell those apart. The bounds are days, both inclusive, so a period that starts
+   mid-week counts from that day rather than from the Sunday before. Weekly rows
+   are still keyed by their Sunday, to line up with the stats-backed views. As in
+   those views, a co-authored commit counts once for each credited account. */
 
 /** PR-only `contributorWeeklyTotals`. */
 export function prCommitWeeklyTotals(
   db: Database,
   repoIds: readonly number[],
-  fromWeek: number,
-  toWeek: number,
+  fromDay: number,
+  toDay: number,
   logins: Logins = null,
 ): Promise<WeekPoint[]> {
-  return dailyCommits(db, { select: "", group: "" }, repoIds, fromWeek, lastDay(toWeek), logins, true, "week");
+  return dailyCommits(db, { select: "", group: "" }, repoIds, fromDay, toDay, logins, true, "week");
 }
 
 /** PR-only `contributorWeeklyByLogin`. */
 export function prCommitWeeklyByLogin(
   db: Database,
   repoIds: readonly number[],
-  fromWeek: number,
-  toWeek: number,
+  fromDay: number,
+  toDay: number,
   logins: Logins = null,
 ): Promise<ContributorWeekRow[]> {
   return dailyCommits(
     db,
     { select: "MIN(cl.login) AS login, ", group: "LOWER(cl.login), " },
     repoIds,
-    fromWeek,
-    lastDay(toWeek),
+    fromDay,
+    toDay,
     logins,
     true,
     "week",
@@ -1358,13 +1357,13 @@ export function prCommitWeeklyByLogin(
 export function prCommitsByRepo(
   db: Database,
   repoIds: readonly number[],
-  fromWeek: number,
-  toWeek: number,
+  fromDay: number,
+  toDay: number,
   logins: Logins = null,
 ): Promise<Array<{ id: number; full_name: string; commits: number; additions: number; deletions: number }>> {
   const p = new Params();
-  const from = p.add(fromWeek);
-  const to = p.add(lastDay(toWeek));
+  const from = p.add(fromDay);
+  const to = p.add(toDay);
   const ids = p.in(repoIds);
   const loginClause = p.loginFilter("cl.login", logins);
   return db.select(
@@ -1385,13 +1384,25 @@ export function prCommitsByRepo(
 export function prCommitsByPerson(
   db: Database,
   repoIds: readonly number[],
-  fromWeek: number,
-  toWeek: number,
+  fromDay: number,
+  toDay: number,
   logins: Logins = null,
 ): Promise<PersonTotalsRow[]> {
+  return commitDailyPersonBreakdown(db, repoIds, fromDay, toDay, logins, true);
+}
+
+/** `commitsByPerson` from the daily log, so it can cover any run of days. */
+export function commitDailyPersonBreakdown(
+  db: Database,
+  repoIds: readonly number[],
+  fromDay: number,
+  toDay: number,
+  logins: Logins,
+  prOnly: boolean,
+): Promise<PersonTotalsRow[]> {
   const p = new Params();
-  const from = p.add(fromWeek);
-  const to = p.add(lastDay(toWeek));
+  const from = p.add(fromDay);
+  const to = p.add(toDay);
   const ids = p.in(repoIds);
   const loginClause = p.loginFilter("cl.login", logins);
   return db.select(
@@ -1401,7 +1412,7 @@ export function prCommitsByPerson(
             COALESCE(SUM(cl.deletions), 0) AS deletions
      FROM commit_log cl
      JOIN repos r ON r.id = cl.repo_id
-     WHERE cl.day >= ${from} AND cl.day <= ${to} AND cl.repo_id IN ${ids}${loginClause} AND cl.is_pr = 1
+     WHERE cl.day >= ${from} AND cl.day <= ${to} AND cl.repo_id IN ${ids}${loginClause}${prOnly ? " AND cl.is_pr = 1" : ""}
      GROUP BY LOWER(cl.login)
      ORDER BY commits DESC`,
     p.values,
@@ -1412,15 +1423,15 @@ export function prCommitsByPerson(
 export function prRepoSummaries(
   db: Database,
   repoIds: readonly number[],
-  fromWeek: number,
-  toWeek: number,
+  fromDay: number,
+  toDay: number,
   logins: Logins = null,
 ): Promise<RepoSummary[]> {
   const p = new Params();
   const ids = p.in(repoIds);
   const loginClause = p.loginFilter("cl.login", logins);
-  const from = p.add(fromWeek);
-  const to = p.add(lastDay(toWeek));
+  const from = p.add(fromDay);
+  const to = p.add(toDay);
   const inPeriod = `cl.day >= ${from} AND cl.day <= ${to}`;
   return db.select(
     `SELECT r.id, r.full_name, r.html_url,
@@ -1445,13 +1456,13 @@ export function prRepoSummaries(
 export function prCommitDayOfWeek(
   db: Database,
   repoIds: readonly number[],
-  fromWeek: number,
-  toWeek: number,
+  fromDay: number,
+  toDay: number,
   logins: Logins = null,
 ): Promise<Array<{ dow: number; commits: number }>> {
   const p = new Params();
-  const from = p.add(fromWeek);
-  const to = p.add(lastDay(toWeek));
+  const from = p.add(fromDay);
+  const to = p.add(toDay);
   const ids = p.in(repoIds);
   const loginClause = p.loginFilter("cl.login", logins);
   return db.select(
@@ -1473,13 +1484,13 @@ export function prCommitDayOfWeek(
 export function prCodeFrequencyWeekly(
   db: Database,
   repoIds: readonly number[],
-  fromWeek: number,
-  toWeek: number,
+  fromDay: number,
+  toDay: number,
   logins: Logins = null,
 ): Promise<Array<{ week: number; additions: number; deletions: number }>> {
   const p = new Params();
-  const from = p.add(fromWeek);
-  const to = p.add(lastDay(toWeek));
+  const from = p.add(fromDay);
+  const to = p.add(toDay);
   const ids = p.in(repoIds);
   const where = `cl.day >= ${from} AND cl.day <= ${to} AND cl.repo_id IN ${ids} AND cl.is_pr = 1`;
   if (logins && logins.length > 0) {
@@ -1513,14 +1524,14 @@ export function prCodeFrequencyWeekly(
 export async function prCodeFrequencyByRepo(
   db: Database,
   repoIds: readonly number[],
-  fromWeek: number,
-  toWeek: number,
+  fromDay: number,
+  toDay: number,
   logins: Logins = null,
 ): Promise<RepoLinesRow[]> {
-  if (logins && logins.length > 0) return prCommitsByRepo(db, repoIds, fromWeek, toWeek, logins);
+  if (logins && logins.length > 0) return prCommitsByRepo(db, repoIds, fromDay, toDay, logins);
   const p = new Params();
-  const from = p.add(fromWeek);
-  const to = p.add(lastDay(toWeek));
+  const from = p.add(fromDay);
+  const to = p.add(toDay);
   const ids = p.in(repoIds);
   return db.select<RepoLinesRow[]>(
     `SELECT r.id, r.full_name,
@@ -1545,13 +1556,13 @@ export async function prCodeFrequencyByRepo(
 export async function prContributorList(
   db: Database,
   repoIds: readonly number[],
-  fromWeek?: number,
-  toWeek?: number,
+  fromDay?: number,
+  toDay?: number,
 ): Promise<ContributorSummary[]> {
   const p = new Params();
   const ids = p.in(repoIds);
-  const from = p.add(fromWeek ?? 0);
-  const to = p.add(toWeek == null ? Number.MAX_SAFE_INTEGER : lastDay(toWeek));
+  const from = p.add(fromDay ?? 0);
+  const to = p.add(toDay == null ? Number.MAX_SAFE_INTEGER : toDay);
   return db.select<ContributorSummary[]>(
     `WITH agg AS (
        SELECT LOWER(cl.login) AS key,
@@ -1925,6 +1936,7 @@ export async function trafficByRepo(
      JOIN repos r ON r.id = t.repo_id
      WHERE t.day >= ${fromP} AND t.day <= ${toP} AND t.repo_id IN ${ids}
      GROUP BY r.full_name
+     HAVING views > 0 OR clones > 0
      ORDER BY views DESC`,
     p.values,
   );

@@ -168,6 +168,18 @@ export interface ResolvedRange {
   toMs: number;
   fromWeek: number;
   toWeek: number;
+  /** First and last UTC day of the period, both inclusive, for the daily log. */
+  firstDay: number;
+  lastDay: number;
+}
+
+/**
+ * The bounds to query commits over. GitHub's stats only come in whole weeks, so
+ * those have to take in the weeks the period starts and ends in; the daily log,
+ * which PR-only counts read, covers exactly the period's days.
+ */
+export function commitBounds(range: ResolvedRange, daily: boolean): [from: number, to: number] {
+  return daily ? [range.firstDay, range.lastDay] : [range.fromWeek, range.toWeek];
 }
 
 export function resolvePeriod(
@@ -200,6 +212,8 @@ export function resolvePeriod(
     toMs,
     fromWeek: weekStart(fromMs),
     toWeek: weekStart(toMs),
+    firstDay: Math.floor(fromMs / 1000 / DAY_SECONDS) * DAY_SECONDS,
+    lastDay: Math.floor(toMs / 1000 / DAY_SECONDS) * DAY_SECONDS,
   };
 }
 

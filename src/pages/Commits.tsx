@@ -14,7 +14,7 @@ import { useApp } from "../lib/state/app";
 import { BySwitch, useBy } from "../components/BySwitch";
 import { CommitBackfillNotice } from "../components/CommitBackfillNotice";
 import { PrOnlyNote, PrOnlyToggle } from "../components/PrOnlyFilter";
-import { WEEK_SECONDS, axisWeeksFor, formatDate } from "../lib/agg/weeks";
+import { WEEK_SECONDS, axisWeeksFor, commitBounds, formatDate } from "../lib/agg/weeks";
 import { PageShell } from "../components/PageShell";
 import { GroupedColumns, RankedBars, WeeklyColumns } from "../components/charts";
 import { ReadingChart, ReadingOptions, useReading } from "../components/ReadingChart";
@@ -36,7 +36,7 @@ export function Commits() {
     scope,
     (db) =>
       (prOnly ? prCommitWeeklyTotals : contributorWeeklyTotals)(
-        db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek, scope.logins,
+        db, scope.repoIds, ...commitBounds(scope.range, prOnly), scope.logins,
       ),
     opts,
   );
@@ -48,7 +48,7 @@ export function Commits() {
     scope,
     (db) =>
       prOnly
-        ? prCommitDayOfWeek(db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek, scope.logins)
+        ? prCommitDayOfWeek(db, scope.repoIds, ...commitBounds(scope.range, true), scope.logins)
         : commitActivityDaily(db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek),
     opts,
   );
@@ -60,12 +60,12 @@ export function Commits() {
     "commits-ranked",
     scope,
     async (db): Promise<Array<{ key: string; name: string; commits: number; additions: number; deletions: number }>> => {
-      const { fromWeek, toWeek } = scope.range;
+      const [from, to] = commitBounds(scope.range, prOnly);
       if (byRepos) {
-        const rows = await (prOnly ? prCommitsByRepo : commitsByRepo)(db, scope.repoIds, fromWeek, toWeek, scope.logins);
+        const rows = await (prOnly ? prCommitsByRepo : commitsByRepo)(db, scope.repoIds, from, to, scope.logins);
         return rows.map((r) => ({ ...r, key: String(r.id), name: r.full_name }));
       }
-      const rows = await (prOnly ? prCommitsByPerson : commitsByPerson)(db, scope.repoIds, fromWeek, toWeek, scope.logins);
+      const rows = await (prOnly ? prCommitsByPerson : commitsByPerson)(db, scope.repoIds, from, to, scope.logins);
       return rows.map((r) => ({ ...r, key: r.login.toLowerCase(), name: r.login }));
     },
     { key: `${by}:${prOnly}` },
@@ -143,8 +143,8 @@ export function Commits() {
 
         <ChartCard
           title="Commits over time"
-          subtitle={`Weekly from ${formatDate(scope.range.fromWeek * 1000)} to ${formatDate(
-            scope.range.toWeek * 1000,
+          subtitle={`Weekly from ${formatDate(commitBounds(scope.range, prOnly)[0] * 1000)} to ${formatDate(
+            commitBounds(scope.range, prOnly)[1] * 1000,
           )}`}
           loading={weekly.isFetching}
           actions={<ReadingOptions state={reading} />}

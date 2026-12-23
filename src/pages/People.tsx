@@ -19,10 +19,11 @@ import {
   repoLabel,
   repoWeekBounds,
 } from "../lib/db/queries";
-import { DAY_SECONDS, PERIODS, WEEK_SECONDS, axisWeeksFor, formatDate, weekToDate } from "../lib/agg/weeks";
+import { PERIODS, axisWeeksFor, commitBounds, formatDate, weekToDate } from "../lib/agg/weeks";
 import { useApp } from "../lib/state/app";
 import { PageShell } from "../components/PageShell";
 import { BySwitch, RepoMark, useBy, type By } from "../components/BySwitch";
+import { HideInactiveToggle, useHideInactive } from "../components/HideInactive";
 import { CommitBackfillNotice } from "../components/CommitBackfillNotice";
 import { PrOnlyNote, PrOnlyToggle } from "../components/PrOnlyFilter";
 import { RankedBars, WeeklyColumns } from "../components/charts";
@@ -97,7 +98,7 @@ export function People() {
     "people-list",
     scope,
     (db) =>
-      (prOnly ? prContributorList : listContributors)(db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek),
+      (prOnly ? prContributorList : listContributors)(db, scope.repoIds, ...commitBounds(scope.range, prOnly)),
     { enabled: !byRepos, key: String(prOnly) },
   );
   const repoList = useScopedQuery(
@@ -105,7 +106,7 @@ export function People() {
     scope,
     (db) =>
       (prOnly ? prRepoSummaries : listRepoSummaries)(
-        db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek, scope.logins,
+        db, scope.repoIds, ...commitBounds(scope.range, prOnly), scope.logins,
       ),
     { enabled: byRepos, key: String(prOnly) },
   );
@@ -117,7 +118,7 @@ export function People() {
     enabled: byRepos,
   });
 
-  const listed = useMemo<Subject[]>(() => {
+  const everyone = useMemo<Subject[]>(() => {
     if (byRepos) {
       const byId = new Map(repos.map((r) => [r.id, r]));
       return (repoList.data ?? []).map((r) => {
@@ -153,6 +154,11 @@ export function People() {
       }));
   }, [byRepos, repos, multipleOrgs, repoList.data, people.data, scope.logins]);
 
+  const [hideInactive, setHideInactive] = useHideInactive();
+  const active = useMemo(() => everyone.filter((s) => s.commits > 0), [everyone]);
+  const listed = hideInactive ? active : everyone;
+  const inactive = everyone.length - active.length;
+
   /** The pick on each side, so going back and forth returns to where each was left. */
   const [selected, setSelected] = useState<Record<By, string | null>>({ people: null, repos: null });
   const subject = listed.find((s) => s.id === selected[by]) ?? listed[0] ?? null;
@@ -175,7 +181,7 @@ export function People() {
     scope,
     (db) =>
       (prOnly ? prCommitWeeklyTotals : contributorWeeklyTotals)(
-        db, detailRepoIds, scope.range.fromWeek, scope.range.toWeek, detailLogins,
+        db, detailRepoIds, ...commitBounds(scope.range, prOnly), detailLogins,
       ),
     commitDetail,
   );
@@ -185,16 +191,16 @@ export function People() {
     "people-others",
     scope,
     async (db): Promise<Array<{ name: string; commits: number; additions: number; deletions: number }>> => {
-      const { fromWeek, toWeek } = scope.range;
+      const [from, to] = commitBounds(scope.range, prOnly);
       if (byRepos) {
         const rows = await (prOnly ? prCommitsByPerson : commitsByPerson)(
-          db, detailRepoIds, fromWeek, toWeek, detailLogins,
+          db, detailRepoIds, from, to, detailLogins,
         );
         return rows.map((r) => ({ ...r, name: r.login }));
       }
       const rows = prOnly
-        ? await commitDailyRepoBreakdown(db, id!, scope.repoIds, fromWeek, toWeek + WEEK_SECONDS - DAY_SECONDS)
-        : await contributorRepoBreakdown(db, id!, scope.repoIds, fromWeek, toWeek);
+        ? await commitDailyRepoBreakdown(db, id!, scope.repoIds, from, to, true)
+        : await contributorRepoBreakdown(db, id!, scope.repoIds, from, to);
       return rows.map((r) => ({ ...r, name: r.full_name }));
     },
     commitDetail,
@@ -263,8 +269,9 @@ export function People() {
         repository and the people in it. The contributor filter narrows both.
       </Callout>
 
-      <div className="flex items-center">
+      <div className="flex flex-wrap items-center gap-3">
         <BySwitch label="List" value={by} onChange={setBy} />
+        <HideInactiveToggle value={hideInactive} onChange={setHideInactive} count={inactive} />
       </div>
 
       {listed.length === 0 && listQuery.data == null && listQuery.isFetching ? (
@@ -273,8 +280,16 @@ export function People() {
         </div>
       ) : listed.length === 0 ? (
         <EmptyState
-          title={byRepos ? "No repositories with commits in this selection" : "No contributors in this selection"}
-          body="Pick repositories that have commits, or clear the contributor filter."
+          title={
+            everyone.length > 0
+              ? "No commits in this period"
+              : byRepos ? "No repositories with commits in this selection" : "No contributors in this selection"
+          }
+          body={
+            everyone.length > 0
+              ? "Try a longer period, or untick “Hide inactive” to list everything that was quiet."
+              : "Pick repositories that have commits, or clear the contributor filter."
+          }
         />
       ) : (
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-[240px_minmax(0,1fr)]">
@@ -287,16 +302,16 @@ export function People() {
             </div>
             <ul className="max-h-[640px] overflow-y-auto">
               {listed.map((s) => {
-                const active = s.id === id;
+                const current = s.id === id;
                 return (
                   <li key={s.id}>
                     <button
                       type="button"
                       onClick={() => setSelected((prev) => ({ ...prev, [by]: s.id }))}
-                      aria-current={active ? "true" : undefined}
+                      aria-current={current ? "true" : undefined}
                       className={
                         "flex w-full items-center gap-2 px-3 py-2 text-left text-[12.5px] transition-colors " +
-                        (active
+                        (current
                           ? "bg-wash-strong font-medium text-ink"
                           : "text-ink-secondary hover:bg-wash hover:text-ink")
                       }

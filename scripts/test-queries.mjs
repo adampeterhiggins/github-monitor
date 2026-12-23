@@ -1392,6 +1392,46 @@ T(
   );
 }
 
+/* ── Leaving out who was quiet ────────────────────────────────────────────── */
+{
+  const { seriesSpan } = reading;
+  const DAY = 86_400;
+  const axis = [10, 11, 12].map((d) => d * DAY);
+  const all = { from: 0, to: 13 * DAY };
+  const rows = [
+    { d: 1, k: "past", v: 50 },
+    { d: 2, k: "now", v: 3 },
+    { d: 11, k: "now", v: 4 },
+    { d: 20, k: "later", v: 9 },
+  ];
+  const stack = (aggregation, hide) => stacks.buildStacks({
+    rows, weeks: axis, weekOf: (r) => r.d * DAY, keyOf: (r) => r.k, labelOf: (r) => r.k, valueOf: (r) => r.v,
+    baselineBefore: axis[0], ...seriesSpan(axis, DAY, aggregation, hide, all),
+  });
+  const keys = (s) => s.series.map((x) => x.key).join();
+  T("each period lists only who has something in it, whatever the setting",
+    keys(stack("period", true)) === "now" && keys(stack("period", false)) === "now");
+  T("a running total draws the quiet when they are not hidden", keys(stack("cumulative", false)) === "past,now");
+  const hidden = stack("cumulative", true);
+  T("hidden, their past moves into Other so the height is unchanged",
+    keys(hidden) === "now,__other__" && hidden.baseline.__other__ === 50 && hidden.baseline.now === 3, JSON.stringify(hidden));
+  T("an empty period lists nobody",
+    stacks.buildStacks({
+      rows, weeks: [], weekOf: (r) => r.d * DAY, keyOf: (r) => r.k, labelOf: (r) => r.k, valueOf: (r) => r.v,
+      ...seriesSpan([], DAY, "period", true, undefined),
+    }).series.length === 0);
+}
+
+/* ── The bounds commits are counted over ──────────────────────────────────── */
+{
+  const r = weeksLib.resolvePeriod("custom", { customFrom: Date.UTC(2026, 11, 14), customTo: Date.UTC(2026, 11, 24) - 1 });
+  const day = (s) => new Date(s * 1000).toISOString().slice(0, 10);
+  T("the daily log covers exactly the period's days",
+    weeksLib.commitBounds(r, true).map(day).join() === "2026-12-14,2026-12-23");
+  T("the weekly stats cover the weeks it falls in",
+    weeksLib.commitBounds(r, false).map(day).join() === "2026-12-13,2026-12-20");
+}
+
 /* ── Ranking by what is drawn ─────────────────────────────────────────────── */
 
 // With all-time calculation and a short x-axis, ranking over all time filled the
@@ -2209,14 +2249,14 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
     sum(await q.commitDailyTotals(db, IDS, D, D + 6 * DAY, ["CLAUDE"], true)) === 1 &&
     sum(await q.commitDailyTotals(db, [2], D, D + 6 * DAY, null, true)) === 0 &&
     sum(await q.commitDailyTotals(db, IDS, D, D, null, true)) === 0);
-  const prRepos = await q.commitDailyRepoBreakdown(db, "CURSORAGENT", IDS, D, D + 6 * DAY);
+  const prRepos = await q.commitDailyRepoBreakdown(db, "CURSORAGENT", IDS, D, D + 6 * DAY, true);
   T("a PR-only repository breakdown counts one person's PR commits and lines per repository",
     prRepos.length === 1 && prRepos[0].full_name.includes("/") && prRepos[0].commits === 1 &&
       prRepos[0].additions === 100 && prRepos[0].deletions === 40,
     JSON.stringify(prRepos));
   T("a PR-only repository breakdown leaves out direct and unknown commits",
-    (await q.commitDailyRepoBreakdown(db, "claude", IDS, D, D + 6 * DAY)).reduce((n, r) => n + r.commits, 0) === 1 &&
-      (await q.commitDailyRepoBreakdown(db, "claude", IDS, D, D)).length === 0);
+    (await q.commitDailyRepoBreakdown(db, "claude", IDS, D, D + 6 * DAY, true)).reduce((n, r) => n + r.commits, 0) === 1 &&
+      (await q.commitDailyRepoBreakdown(db, "claude", IDS, D, D, true)).length === 0);
   for (const query of [q.commitDailyByLogin, q.commitDailyByRepo, q.commitDailyByLoginRepo]) {
     T(`${query.name} applies the PR filter`, sum(await query(db, IDS, D, D + 6 * DAY, null, true)) === 2);
   }
@@ -2308,37 +2348,45 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
   ], true);
   const fmt = (rows) => rows.map((r) => `${(r.week - D) / DAY}:${r.commits}:${r.additions}/${r.deletions}`).join(",");
 
-  const weekly = await q.prCommitWeeklyTotals(db, IDS, D, D + 7 * DAY);
+  const weekly = await q.prCommitWeeklyTotals(db, IDS, D, D + 13 * DAY);
   T("PR-only weekly totals key weeks by Sunday and leave out direct and unknown commits",
     fmt(weekly) === "0:3:27/4,7:1:5/1", JSON.stringify(weekly));
   T("a PR-only week runs to the end of its Saturday",
-    fmt(await q.prCommitWeeklyTotals(db, IDS, D, D)) === "0:3:27/4");
+    fmt(await q.prCommitWeeklyTotals(db, IDS, D, D + 6 * DAY)) === "0:3:27/4");
+  T("a PR-only period that starts and ends mid-week counts only its own days",
+    fmt(await q.prCommitWeeklyTotals(db, IDS, D + 2 * DAY, D + 7 * DAY)) === "0:1:7/0" &&
+      (await q.prCommitsByRepo(db, IDS, D + 2 * DAY, D + 7 * DAY)).map((r) => r.id).join() === "2");
+  T("a daily breakdown by person adds up with and without PR-only",
+    (await q.commitDailyPersonBreakdown(db, [1], D, D + 2 * DAY, null, false)).map((r) => `${r.login}:${r.commits}`).sort().join() === "ada:2,claude:1" &&
+      (await q.commitDailyPersonBreakdown(db, [1], D, D + 2 * DAY, null, true)).map((r) => `${r.login}:${r.commits}`).sort().join() === "ada:1,claude:1");
+  T("a daily breakdown by repository can include direct commits",
+    (await q.commitDailyRepoBreakdown(db, "ada", IDS, D, D + 2 * DAY, false))[0].commits === 2);
   T("PR-only weekly totals honour the contributor filter",
-    fmt(await q.prCommitWeeklyTotals(db, IDS, D, D + 7 * DAY, ["ADA"])) === "0:1:10/2,7:1:5/1");
+    fmt(await q.prCommitWeeklyTotals(db, IDS, D, D + 13 * DAY, ["ADA"])) === "0:1:10/2,7:1:5/1");
 
-  const byLogin = await q.prCommitWeeklyByLogin(db, IDS, D, D + 7 * DAY);
+  const byLogin = await q.prCommitWeeklyByLogin(db, IDS, D, D + 13 * DAY);
   const claude = byLogin.filter((r) => r.login.toLowerCase() === "claude");
   T("PR-only weekly rows merge login casings per person",
     claude.length === 1 && claude[0].commits === 2 && claude[0].additions === 17, JSON.stringify(byLogin));
 
-  const byRepo = await q.prCommitsByRepo(db, IDS, D, D + 7 * DAY);
+  const byRepo = await q.prCommitsByRepo(db, IDS, D, D + 13 * DAY);
   T("PR-only repository totals count only PR commits",
     byRepo.map((r) => `${r.id}:${r.commits}:${r.additions}`).join(",") === "1:3:25,2:1:7", JSON.stringify(byRepo));
 
-  const dow = await q.prCommitDayOfWeek(db, IDS, D, D + 7 * DAY);
+  const dow = await q.prCommitDayOfWeek(db, IDS, D, D + 13 * DAY);
   T("PR-only day of week puts each commit on its UTC weekday",
     dow.map((r) => `${r.dow}:${r.commits}`).join(",") === "1:3,6:1", JSON.stringify(dow));
   T("PR-only day of week honours the contributor filter",
-    (await q.prCommitDayOfWeek(db, IDS, D, D + 7 * DAY, ["claude"])).map((r) => `${r.dow}:${r.commits}`).join(",") === "1:1,6:1");
+    (await q.prCommitDayOfWeek(db, IDS, D, D + 13 * DAY, ["claude"])).map((r) => `${r.dow}:${r.commits}`).join(",") === "1:1,6:1");
 
   const lines = (rows) => rows.map((r) => `${(r.week - D) / DAY}:${r.additions}/${r.deletions}`).join(",");
   T("PR-only code frequency counts a co-authored commit's lines once",
-    lines(await q.prCodeFrequencyWeekly(db, IDS, D, D + 7 * DAY)) === "0:17/2,7:5/1");
+    lines(await q.prCodeFrequencyWeekly(db, IDS, D, D + 13 * DAY)) === "0:17/2,7:5/1");
   T("PR-only code frequency filtered by person credits each of them",
-    lines(await q.prCodeFrequencyWeekly(db, IDS, D, D + 7 * DAY, ["ada"])) === "0:10/2,7:5/1" &&
-      lines(await q.prCodeFrequencyWeekly(db, IDS, D, D + 7 * DAY, ["ada", "claude"])) === "0:27/4,7:5/1");
+    lines(await q.prCodeFrequencyWeekly(db, IDS, D, D + 13 * DAY, ["ada"])) === "0:10/2,7:5/1" &&
+      lines(await q.prCodeFrequencyWeekly(db, IDS, D, D + 13 * DAY, ["ada", "claude"])) === "0:27/4,7:5/1");
 
-  const people = await q.prContributorList(db, IDS, D, D);
+  const people = await q.prContributorList(db, IDS, D, D + 6 * DAY);
   const ada = people.find((r) => r.login === "ada");
   const cl = people.find((r) => r.login.toLowerCase() === "claude");
   T("the PR-only contributor list counts the period and all time apart",
@@ -2350,10 +2398,10 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
 
   const repoLines = (rows) => rows.map((r) => `${r.id}:${r.additions}/${r.deletions}`).sort().join(",");
   T("PR-only lines per repository count a co-authored commit once, like the weekly chart",
-    repoLines(await q.prCodeFrequencyByRepo(db, IDS, D, D + 7 * DAY)) === "1:15/3,2:7/0",
-    repoLines(await q.prCodeFrequencyByRepo(db, IDS, D, D + 7 * DAY)));
+    repoLines(await q.prCodeFrequencyByRepo(db, IDS, D, D + 13 * DAY)) === "1:15/3,2:7/0",
+    repoLines(await q.prCodeFrequencyByRepo(db, IDS, D, D + 13 * DAY)));
   T("PR-only lines per repository credit each person when filtered",
-    repoLines(await q.prCodeFrequencyByRepo(db, IDS, D, D + 7 * DAY, ["ada", "claude"])) === "1:25/5,2:7/0");
+    repoLines(await q.prCodeFrequencyByRepo(db, IDS, D, D + 13 * DAY, ["ada", "claude"])) === "1:25/5,2:7/0");
   sqlite.exec(`INSERT INTO code_frequency (repo_id, week, additions, deletions) VALUES (1, ${D}, 40, 4), (2, ${D}, 9, 1), (1, ${D + 7 * DAY}, 5, 0)`);
   const freq = await q.codeFrequencyByRepo(db, IDS, D, D + 7 * DAY);
   const freqWeeks = await q.codeFrequencyWeekly(db, IDS, D, D + 7 * DAY);
@@ -2361,13 +2409,13 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
     repoLines(freq) === "1:45/4,2:9/1" && freqWeeks.reduce((a, r) => a + r.additions, 0) === 54, repoLines(freq));
   sqlite.exec(`DELETE FROM code_frequency WHERE week IN (${D}, ${D + 7 * DAY})`);
 
-  const byPerson = await q.prCommitsByPerson(db, IDS, D, D + 7 * DAY);
+  const byPerson = await q.prCommitsByPerson(db, IDS, D, D + 13 * DAY);
   T("PR-only person totals merge casings and count only PR commits",
     byPerson.map((r) => `${r.login.toLowerCase()}:${r.commits}:${r.additions}`).sort().join() === "ada:2:15,claude:2:17",
     JSON.stringify(byPerson));
   T("PR-only people of one repository are only its own",
-    (await q.prCommitsByPerson(db, [2], D, D + 7 * DAY)).map((r) => `${r.login.toLowerCase()}:${r.commits}`).join() === "claude:1");
-  const summaries = await q.prRepoSummaries(db, IDS, D, D);
+    (await q.prCommitsByPerson(db, [2], D, D + 13 * DAY)).map((r) => `${r.login.toLowerCase()}:${r.commits}`).join() === "claude:1");
+  const summaries = await q.prRepoSummaries(db, IDS, D, D + 6 * DAY);
   T("PR-only repository summaries count the period and all time apart",
     summaries.map((r) => `${r.id}:${r.commits}:${r.people}:${r.commits_all}`).join() === "1:2:2:3,2:1:1:1",
     JSON.stringify(summaries));
