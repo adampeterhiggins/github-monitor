@@ -716,6 +716,47 @@ T(
   );
 }
 
+/* ── Per person or per repository ─────────────────────────────────────────── */
+
+// The People | Repositories switch reads one side or the other of the same rows,
+// so the two sides have to add up to the same thing.
+{
+  const sum = (rows, k = "commits") => rows.reduce((a, r) => a + Number(r[k]), 0);
+  const people = await q.commitsByPerson(db, IDS, 0, W2);
+  const repos = await q.commitsByRepo(db, IDS, 0, W2);
+  T("people and repositories total the same commits and lines",
+    sum(people) > 0 && ["commits", "additions", "deletions"].every((k) => sum(people, k) === sum(repos, k)),
+    `${sum(people)} / ${sum(repos)}`);
+  const claude = people.filter((r) => r.login.toLowerCase() === "claude");
+  T("a person's casings merge into one row", claude.length === 1 && Number(claude[0].commits) === 17, JSON.stringify(people));
+  T("people are ranked by commits", people.every((r, i) => i === 0 || Number(people[i - 1].commits) >= Number(r.commits)));
+  T("person totals are period-scoped", sum(await q.commitsByPerson(db, IDS, W2, W2)) === 10);
+  T("person totals honour the contributor filter",
+    (await q.commitsByPerson(db, IDS, 0, W2, ["CLAUDE"])).map((r) => Number(r.commits)).join() === "17");
+  for (const repo of repos) {
+    T(`the people of repository ${repo.id} add up to its commits`,
+      sum(await q.commitsByPerson(db, [repo.id], 0, W2)) === Number(repo.commits));
+  }
+
+  const bounds = await q.repoWeekBounds(db, IDS);
+  const first = bounds.find((r) => Number(r.repo_id) === 2);
+  T("a repository's extent covers its own weeks only",
+    Number(first?.first_week) === W2 && Number(first?.last_week) === W2, JSON.stringify(bounds));
+  T("one extent per repository", new Set(bounds.map((r) => r.repo_id)).size === bounds.length);
+  T("no repositories selected yields no repository extents", (await q.repoWeekBounds(db, [])).length === 0);
+
+  const listed = await q.listRepoSummaries(db, IDS, W2, W2);
+  const busy = listed.find((r) => r.id === 2);
+  const quiet = listed.find((r) => r.id === 1);
+  T("a repository's summary counts its period and its people",
+    Number(busy?.commits) === 10 && Number(busy?.people) === (await q.commitsByPerson(db, [2], W2, W2)).length && listed[0] === busy,
+    JSON.stringify(listed));
+  T("a repository quiet in the period is still listed, with its all-time commits",
+    Number(quiet?.commits) === 0 && Number(quiet?.people) === 0 && Number(quiet?.commits_all) === 17, JSON.stringify(quiet));
+  T("repository summaries honour the contributor filter",
+    sum(await q.listRepoSummaries(db, IDS, 0, W2, ["claude"])) === 17);
+}
+
 /* ── Breakdown queries ────────────────────────────────────────────────────── */
 
 const repoWeeks = await q.weeklyByRepo(db, IDS, 0, W2 + 1);
@@ -2306,6 +2347,30 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
     JSON.stringify(people));
   T("the PR-only contributor list covers all time without a period",
     (await q.prContributorList(db, IDS)).find((r) => r.login === "ada")?.commits === 2);
+
+  const repoLines = (rows) => rows.map((r) => `${r.id}:${r.additions}/${r.deletions}`).sort().join(",");
+  T("PR-only lines per repository count a co-authored commit once, like the weekly chart",
+    repoLines(await q.prCodeFrequencyByRepo(db, IDS, D, D + 7 * DAY)) === "1:15/3,2:7/0",
+    repoLines(await q.prCodeFrequencyByRepo(db, IDS, D, D + 7 * DAY)));
+  T("PR-only lines per repository credit each person when filtered",
+    repoLines(await q.prCodeFrequencyByRepo(db, IDS, D, D + 7 * DAY, ["ada", "claude"])) === "1:25/5,2:7/0");
+  sqlite.exec(`INSERT INTO code_frequency (repo_id, week, additions, deletions) VALUES (1, ${D}, 40, 4), (2, ${D}, 9, 1), (1, ${D + 7 * DAY}, 5, 0)`);
+  const freq = await q.codeFrequencyByRepo(db, IDS, D, D + 7 * DAY);
+  const freqWeeks = await q.codeFrequencyWeekly(db, IDS, D, D + 7 * DAY);
+  T("lines per repository add up to the weekly chart",
+    repoLines(freq) === "1:45/4,2:9/1" && freqWeeks.reduce((a, r) => a + r.additions, 0) === 54, repoLines(freq));
+  sqlite.exec(`DELETE FROM code_frequency WHERE week IN (${D}, ${D + 7 * DAY})`);
+
+  const byPerson = await q.prCommitsByPerson(db, IDS, D, D + 7 * DAY);
+  T("PR-only person totals merge casings and count only PR commits",
+    byPerson.map((r) => `${r.login.toLowerCase()}:${r.commits}:${r.additions}`).sort().join() === "ada:2:15,claude:2:17",
+    JSON.stringify(byPerson));
+  T("PR-only people of one repository are only its own",
+    (await q.prCommitsByPerson(db, [2], D, D + 7 * DAY)).map((r) => `${r.login.toLowerCase()}:${r.commits}`).join() === "claude:1");
+  const summaries = await q.prRepoSummaries(db, IDS, D, D);
+  T("PR-only repository summaries count the period and all time apart",
+    summaries.map((r) => `${r.id}:${r.commits}:${r.people}:${r.commits_all}`).join() === "1:2:2:3,2:1:1:1",
+    JSON.stringify(summaries));
 
   sqlite.exec("DELETE FROM commit_log; DELETE FROM commit_log_state");
 }

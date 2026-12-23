@@ -1,20 +1,28 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useScope, useScopedQuery } from "../lib/hooks";
 import {
   commitDailyRepoBreakdown,
-  prCommitWeeklyByLogin,
-  prContributorList,
+  commitsByPerson,
   contributorRepoBreakdown,
   contributorWeekBounds,
-  contributorWeeklyByLogin,
+  contributorWeeklyTotals,
   listContributorMeta,
   listContributors,
+  listRepoSummaries,
   mergedPrDurations,
+  prCommitWeeklyTotals,
+  prCommitsByPerson,
+  prContributorList,
+  prRepoSummaries,
   pulseAuthors,
+  pulseByRepo,
+  repoLabel,
+  repoWeekBounds,
 } from "../lib/db/queries";
 import { DAY_SECONDS, PERIODS, WEEK_SECONDS, axisWeeksFor, formatDate, weekToDate } from "../lib/agg/weeks";
 import { useApp } from "../lib/state/app";
 import { PageShell } from "../components/PageShell";
+import { BySwitch, RepoMark, useBy, type By } from "../components/BySwitch";
 import { CommitBackfillNotice } from "../components/CommitBackfillNotice";
 import { PrOnlyNote, PrOnlyToggle } from "../components/PrOnlyFilter";
 import { RankedBars, WeeklyColumns } from "../components/charts";
@@ -26,6 +34,7 @@ import {
   ChartCard,
   DataTable,
   EmptyState,
+  Spinner,
   StatTile,
   full,
 } from "../components/ui";
@@ -46,6 +55,31 @@ function percentile(values: number[], p: number): number {
   return sorted[idx];
 }
 
+/** One entry in the rail: a person, or a repository and the people in it. */
+interface Subject {
+  /** Lowercased login, or the repository id as text. */
+  id: string;
+  kind: By;
+  name: string;
+  avatar: string | null;
+  url: string | null;
+  commits: number;
+  commitsAll: number;
+  additions: number;
+  deletions: number;
+  /** Repositories a person touched in the period, or people in a repository. */
+  others: number;
+}
+
+function SubjectMark({ subject, size }: { subject: Subject; size: number }) {
+  if (subject.kind === "repos") return <RepoMark size={size} />;
+  return subject.avatar ? (
+    <img src={subject.avatar} alt="" width={size} height={size} className="shrink-0 rounded-full" loading="lazy" />
+  ) : (
+    <span className="shrink-0 rounded-full" style={{ width: size, height: size, background: "var(--wash-strong)" }} />
+  );
+}
+
 export function People() {
   const scope = useScope();
   const period = useApp((s) => s.period);
@@ -54,97 +88,135 @@ export function People() {
   /** PR-only reads the daily log for commits and lines; merge times are PRs already. */
   const prOnly = useApp((s) => s.prOnly);
 
+  const [by, setBy] = useBy("people", "people");
+  const byRepos = by === "repos";
+  const repos = useApp((s) => s.repos);
+  const multipleOrgs = useApp((s) => s.orgs.length > 1);
+
   const people = useScopedQuery(
     "people-list",
     scope,
     (db) =>
       (prOnly ? prContributorList : listContributors)(db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek),
-    { key: String(prOnly) },
+    { enabled: !byRepos, key: String(prOnly) },
+  );
+  const repoList = useScopedQuery(
+    "people-repo-list",
+    scope,
+    (db) =>
+      (prOnly ? prRepoSummaries : listRepoSummaries)(
+        db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek, scope.logins,
+      ),
+    { enabled: byRepos, key: String(prOnly) },
   );
   const meta = useScopedQuery("people-meta", scope, (db) => listContributorMeta(db));
-  const bounds = useScopedQuery("people-bounds", scope, (db) =>
-    contributorWeekBounds(db, scope.repoIds),
-  );
+  const personBounds = useScopedQuery("people-bounds", scope, (db) => contributorWeekBounds(db, scope.repoIds), {
+    enabled: !byRepos,
+  });
+  const repoBounds = useScopedQuery("people-repo-bounds", scope, (db) => repoWeekBounds(db, scope.repoIds), {
+    enabled: byRepos,
+  });
 
-  const listed = useMemo(() => {
-    const all = people.data ?? [];
-    if (!scope.logins) return all;
-    const wanted = new Set(scope.logins.map((l) => l.toLowerCase()));
-    return all.filter((p) => wanted.has(p.login.toLowerCase()));
-  }, [people.data, scope.logins]);
-
-  const [selected, setSelected] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (listed.length === 0) {
-      setSelected(null);
-      return;
+  const listed = useMemo<Subject[]>(() => {
+    if (byRepos) {
+      const byId = new Map(repos.map((r) => [r.id, r]));
+      return (repoList.data ?? []).map((r) => {
+        const repo = byId.get(r.id);
+        return {
+          id: String(r.id),
+          kind: "repos",
+          name: repo ? repoLabel(repo, multipleOrgs) : r.full_name,
+          avatar: null,
+          url: r.html_url,
+          commits: Number(r.commits),
+          commitsAll: Number(r.commits_all),
+          additions: Number(r.additions),
+          deletions: Number(r.deletions),
+          others: Number(r.people),
+        };
+      });
     }
-    setSelected((current) => {
-      if (current && listed.some((p) => p.login.toLowerCase() === current.toLowerCase())) {
-        return current;
-      }
-      return listed[0].login;
-    });
-  }, [listed]);
+    const wanted = scope.logins ? new Set(scope.logins.map((l) => l.toLowerCase())) : null;
+    return (people.data ?? [])
+      .filter((p) => !wanted || wanted.has(p.login.toLowerCase()))
+      .map((p) => ({
+        id: p.login.toLowerCase(),
+        kind: "people",
+        name: p.login,
+        avatar: p.avatar_url,
+        url: p.html_url,
+        commits: Number(p.commits),
+        commitsAll: Number(p.commits_all),
+        additions: Number(p.additions),
+        deletions: Number(p.deletions),
+        others: Number(p.repos),
+      }));
+  }, [byRepos, repos, multipleOrgs, repoList.data, people.data, scope.logins]);
 
-  const person = listed.find((p) => p.login.toLowerCase() === selected?.toLowerCase()) ?? null;
-  const login = person?.login ?? null;
-  const personMeta = (meta.data ?? []).find(
-    (m) => login != null && m.login.toLowerCase() === login.toLowerCase(),
-  );
-  const span = (bounds.data ?? []).find(
-    (b) => login != null && b.login.toLowerCase() === login.toLowerCase(),
-  );
+  /** The pick on each side, so going back and forth returns to where each was left. */
+  const [selected, setSelected] = useState<Record<By, string | null>>({ people: null, repos: null });
+  const subject = listed.find((s) => s.id === selected[by]) ?? listed[0] ?? null;
+  const id = subject?.id ?? null;
+  const listQuery = byRepos ? repoList : people;
+
+  const personMeta = byRepos ? undefined : (meta.data ?? []).find((m) => m.login.toLowerCase() === id);
+  const span = byRepos
+    ? (repoBounds.data ?? []).find((b) => String(b.repo_id) === id)
+    : (personBounds.data ?? []).find((b) => b.login.toLowerCase() === id);
+
+  /** What the detail queries read: one person everywhere, or everyone in one repository. */
+  const detailRepoIds = byRepos && id != null ? [Number(id)] : scope.repoIds;
+  const detailLogins = byRepos || id == null ? scope.logins : [id];
+  const detail = { enabled: id != null, key: `${by}:${id ?? ""}` };
+  const commitDetail = { enabled: id != null, key: `${by}:${id ?? ""}:${prOnly}` };
 
   const weekly = useScopedQuery(
     "people-weekly",
     scope,
     (db) =>
-      (prOnly ? prCommitWeeklyByLogin : contributorWeeklyByLogin)(
-        db,
-        scope.repoIds,
-        scope.range.fromWeek,
-        scope.range.toWeek,
-        login ? [login] : null,
+      (prOnly ? prCommitWeeklyTotals : contributorWeeklyTotals)(
+        db, detailRepoIds, scope.range.fromWeek, scope.range.toWeek, detailLogins,
       ),
-    { enabled: login != null, key: `${login ?? ""}:${prOnly}` },
+    commitDetail,
   );
 
-  const repos = useScopedQuery(
-    "people-repos",
+  /** A person's repositories, or a repository's people. */
+  const others = useScopedQuery(
+    "people-others",
     scope,
-    (db) =>
-      prOnly
-        ? commitDailyRepoBreakdown(
-            db,
-            login!,
-            scope.repoIds,
-            scope.range.fromWeek,
-            scope.range.toWeek + WEEK_SECONDS - DAY_SECONDS,
-          )
-        : contributorRepoBreakdown(
-            db,
-            login!,
-            scope.repoIds,
-            scope.range.fromWeek,
-            scope.range.toWeek,
-          ),
-    { enabled: login != null, key: `${login ?? ""}:${prOnly}` },
+    async (db): Promise<Array<{ name: string; commits: number; additions: number; deletions: number }>> => {
+      const { fromWeek, toWeek } = scope.range;
+      if (byRepos) {
+        const rows = await (prOnly ? prCommitsByPerson : commitsByPerson)(
+          db, detailRepoIds, fromWeek, toWeek, detailLogins,
+        );
+        return rows.map((r) => ({ ...r, name: r.login }));
+      }
+      const rows = prOnly
+        ? await commitDailyRepoBreakdown(db, id!, scope.repoIds, fromWeek, toWeek + WEEK_SECONDS - DAY_SECONDS)
+        : await contributorRepoBreakdown(db, id!, scope.repoIds, fromWeek, toWeek);
+      return rows.map((r) => ({ ...r, name: r.full_name }));
+    },
+    commitDetail,
   );
 
   const durations = useScopedQuery(
     "people-durations",
     scope,
-    (db) => mergedPrDurations(db, scope.repoIds, scope.fromIso, scope.toIso, login ? [login] : null),
-    { enabled: login != null, key: login ?? "" },
+    (db) => mergedPrDurations(db, detailRepoIds, scope.fromIso, scope.toIso, detailLogins),
+    detail,
   );
 
-  const authors = useScopedQuery(
+  const pullRequests = useScopedQuery(
     "people-prs",
     scope,
-    (db) => pulseAuthors(db, scope.repoIds, scope.fromIso, scope.toIso, login ? [login] : null),
-    { enabled: login != null, key: login ?? "" },
+    async (db): Promise<{ prs_opened: number; prs_merged: number } | null> => {
+      const rows = await (byRepos ? pulseByRepo : pulseAuthors)(
+        db, detailRepoIds, scope.fromIso, scope.toIso, detailLogins,
+      );
+      return rows[0] ?? null;
+    },
+    detail,
   );
 
   const weekSeries = useMemo(
@@ -167,12 +239,14 @@ export function People() {
     [durations.data],
   );
 
-  const prs = authors.data?.[0];
+  const prs = pullRequests.data;
 
   return (
     <PageShell
       title="People"
-      subtitle={`One person across the selected repositories — ${periodLabel.toLowerCase()}`}
+      subtitle={`${
+        byRepos ? "One repository and the people in it" : "One person across the selected repositories"
+      } — ${periodLabel.toLowerCase()}`}
       userFilter="full"
       filterExtra={<PrOnlyToggle />}
     >
@@ -185,29 +259,40 @@ export function People() {
         GitHub's profile is one person across all of GitHub. This page is one
         person across <em>this</em> organisation: the repositories they touch,
         the shape of their weeks, and how long their pull requests take to merge.
-        The contributor filter narrows the list; with one person selected it
-        opens on them.
+        Switch the list to repositories to read the same things about one
+        repository and the people in it. The contributor filter narrows both.
       </Callout>
 
-      {listed.length === 0 ? (
+      <div className="flex items-center">
+        <BySwitch label="List" value={by} onChange={setBy} />
+      </div>
+
+      {listed.length === 0 && listQuery.data == null && listQuery.isFetching ? (
+        <div className="flex h-40 items-center justify-center gap-2 text-[12px] text-ink-muted" role="status">
+          <Spinner /> Loading {byRepos ? "repositories" : "people"}…
+        </div>
+      ) : listed.length === 0 ? (
         <EmptyState
-          title="No contributors in this selection"
+          title={byRepos ? "No repositories with commits in this selection" : "No contributors in this selection"}
           body="Pick repositories that have commits, or clear the contributor filter."
         />
       ) : (
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-[240px_minmax(0,1fr)]">
           <Card padded={false}>
             <div className="border-b border-hairline px-3 py-2 text-[11px] font-medium uppercase tracking-wide text-ink-muted">
-              {full(listed.length)} {listed.length === 1 ? "person" : "people"}
+              {full(listed.length)}{" "}
+              {byRepos
+                ? listed.length === 1 ? "repository" : "repositories"
+                : listed.length === 1 ? "person" : "people"}
             </div>
             <ul className="max-h-[640px] overflow-y-auto">
-              {listed.map((p) => {
-                const active = p.login.toLowerCase() === login?.toLowerCase();
+              {listed.map((s) => {
+                const active = s.id === id;
                 return (
-                  <li key={p.login}>
+                  <li key={s.id}>
                     <button
                       type="button"
-                      onClick={() => setSelected(p.login)}
+                      onClick={() => setSelected((prev) => ({ ...prev, [by]: s.id }))}
                       aria-current={active ? "true" : undefined}
                       className={
                         "flex w-full items-center gap-2 px-3 py-2 text-left text-[12.5px] transition-colors " +
@@ -216,25 +301,9 @@ export function People() {
                           : "text-ink-secondary hover:bg-wash hover:text-ink")
                       }
                     >
-                      {p.avatar_url ? (
-                        <img
-                          src={p.avatar_url}
-                          alt=""
-                          width={22}
-                          height={22}
-                          className="shrink-0 rounded-full"
-                          loading="lazy"
-                        />
-                      ) : (
-                        <span
-                          className="h-[22px] w-[22px] shrink-0 rounded-full"
-                          style={{ background: "var(--wash-strong)" }}
-                        />
-                      )}
-                      <span className="min-w-0 flex-1 truncate">{p.login}</span>
-                      <span className="shrink-0 tabular text-[11px] text-ink-muted">
-                        {full(Number(p.commits))}
-                      </span>
+                      <SubjectMark subject={s} size={22} />
+                      <span className="min-w-0 flex-1 truncate" title={s.name}>{s.name}</span>
+                      <span className="shrink-0 tabular text-[11px] text-ink-muted">{full(s.commits)}</span>
                     </button>
                   </li>
                 );
@@ -242,32 +311,19 @@ export function People() {
             </ul>
           </Card>
 
-          {person ? (
+          {subject ? (
             <div className="flex flex-col gap-4">
               <Card>
                 <div className="flex items-start gap-3">
-                  {person.avatar_url ? (
-                    <img
-                      src={person.avatar_url}
-                      alt=""
-                      width={44}
-                      height={44}
-                      className="shrink-0 rounded-full"
-                    />
-                  ) : (
-                    <div
-                      className="h-11 w-11 shrink-0 rounded-full"
-                      style={{ background: "var(--wash-strong)" }}
-                    />
-                  )}
+                  <SubjectMark subject={subject} size={44} />
                   <div className="min-w-0">
                     <a
-                      href={person.html_url ?? personMeta?.html_url ?? undefined}
+                      href={subject.url ?? personMeta?.html_url ?? undefined}
                       target="_blank"
                       rel="noreferrer"
                       className="text-[16px] font-semibold text-accent hover:underline"
                     >
-                      {person.login}
+                      {subject.name}
                     </a>
                     <p className="mt-0.5 text-[12px] text-ink-secondary">
                       {span
@@ -284,14 +340,18 @@ export function People() {
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
                 <StatTile
                   label="Commits"
-                  value={Number(person.commits)}
-                  hint={`${full(Number(person.commits_all))} all time in these repos`}
+                  value={subject.commits}
+                  hint={`${full(subject.commitsAll)} all time${byRepos ? "" : " in these repos"}`}
                 />
-                <StatTile label="Repositories" value={Number(person.repos)} hint="Touched in the period" />
+                <StatTile
+                  label={byRepos ? "Contributors" : "Repositories"}
+                  value={subject.others}
+                  hint={byRepos ? "Committed in the period" : "Touched in the period"}
+                />
                 <StatTile
                   label="Lines added"
-                  value={Number(person.additions)}
-                  hint={`${full(Number(person.deletions))} deleted`}
+                  value={subject.additions}
+                  hint={`${full(subject.deletions)} deleted`}
                 />
                 <StatTile
                   label="Median time to merge"
@@ -306,7 +366,7 @@ export function People() {
 
               <ChartCard
                 title="Commits by week"
-                subtitle="In the selected repositories and period"
+                subtitle={byRepos ? "In this repository and period" : "In the selected repositories and period"}
                 loading={weekly.isFetching}
                 actions={<ReadingOptions state={reading} />}
                 table={
@@ -360,21 +420,21 @@ export function People() {
               </ChartCard>
 
               <ChartCard
-                title="Repositories"
-                subtitle="Where their commits landed in the period"
-                loading={repos.isFetching}
+                title={byRepos ? "Contributors" : "Repositories"}
+                subtitle={byRepos ? "Who committed to it in the period" : "Where their commits landed in the period"}
+                loading={others.isFetching}
                 table={
                   <DataTable
-                    rows={repos.data ?? []}
+                    rows={others.data ?? []}
                     maxHeight={280}
-                    rowKey={(r) => r.full_name}
+                    rowKey={(r) => r.name}
                     initialSort={{ key: "commits", dir: "desc" }}
                     columns={[
                       {
-                        key: "repo",
-                        header: "Repository",
-                        render: (r) => r.full_name,
-                        sortValue: (r) => r.full_name,
+                        key: "name",
+                        header: byRepos ? "Contributor" : "Repository",
+                        render: (r) => r.name,
+                        sortValue: (r) => r.name,
                       },
                       {
                         key: "commits",
@@ -403,8 +463,8 @@ export function People() {
               >
                 <RankedBars
                   valueLabel="commits"
-                  data={(repos.data ?? []).slice(0, 12).map((r) => ({
-                    name: r.full_name.split("/").pop() ?? r.full_name,
+                  data={(others.data ?? []).slice(0, 12).map((r) => ({
+                    name: r.name.split("/").pop() ?? r.name,
                     value: Number(r.commits),
                   }))}
                 />

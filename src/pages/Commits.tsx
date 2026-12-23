@@ -2,13 +2,16 @@ import { useMemo } from "react";
 import { useScope, useScopedQuery } from "../lib/hooks";
 import {
   commitActivityDaily,
+  commitsByPerson,
   commitsByRepo,
   contributorWeeklyTotals,
   prCommitDayOfWeek,
+  prCommitsByPerson,
   prCommitsByRepo,
   prCommitWeeklyTotals,
 } from "../lib/db/queries";
 import { useApp } from "../lib/state/app";
+import { BySwitch, useBy } from "../components/BySwitch";
 import { CommitBackfillNotice } from "../components/CommitBackfillNotice";
 import { PrOnlyNote, PrOnlyToggle } from "../components/PrOnlyFilter";
 import { WEEK_SECONDS, axisWeeksFor, formatDate } from "../lib/agg/weeks";
@@ -50,15 +53,24 @@ export function Commits() {
     opts,
   );
 
-  const byRepo = useScopedQuery(
-    "commits-by-repo",
+  /** One choice for the ranking and the totals under it, so the two always describe the same rows. */
+  const [by, setBy] = useBy("commits", "repos");
+  const byRepos = by === "repos";
+  const ranked = useScopedQuery(
+    "commits-ranked",
     scope,
-    (db) =>
-      (prOnly ? prCommitsByRepo : commitsByRepo)(
-        db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek, scope.logins,
-      ),
-    opts,
+    async (db): Promise<Array<{ key: string; name: string; commits: number; additions: number; deletions: number }>> => {
+      const { fromWeek, toWeek } = scope.range;
+      if (byRepos) {
+        const rows = await (prOnly ? prCommitsByRepo : commitsByRepo)(db, scope.repoIds, fromWeek, toWeek, scope.logins);
+        return rows.map((r) => ({ ...r, key: String(r.id), name: r.full_name }));
+      }
+      const rows = await (prOnly ? prCommitsByPerson : commitsByPerson)(db, scope.repoIds, fromWeek, toWeek, scope.logins);
+      return rows.map((r) => ({ ...r, key: r.login.toLowerCase(), name: r.login }));
+    },
+    { key: `${by}:${prOnly}` },
   );
+  const nameHeader = byRepos ? "Repository" : "Contributor";
 
   const axisWeeks = useMemo(
     () =>
@@ -104,7 +116,7 @@ export function Commits() {
       partialUserNote={
         <>
           The contributor filter applies to <strong>Commits over time</strong>, the stat tiles and
-          the repository breakdowns. It does <strong>not</strong> apply to{" "}
+          the repository and contributor breakdowns. It does <strong>not</strong> apply to{" "}
           <strong>Commits by day of week</strong>: that comes from GitHub's{" "}
           <code>commit_activity</code> endpoint, which reports totals per day with no
           per-contributor breakdown. That chart continues to show all contributors.
@@ -216,17 +228,18 @@ export function Commits() {
           </ChartCard>
 
           <ChartCard
-            title="Commits by repository"
+            title={byRepos ? "Commits by repository" : "Commits by person"}
             subtitle="Top 12 in the selected period"
-            loading={byRepo.isFetching}
+            loading={ranked.isFetching}
+            actions={<BySwitch label="Rank commits by" value={by} onChange={setBy} />}
             table={
               <DataTable
-                rows={byRepo.data ?? []}
+                rows={ranked.data ?? []}
                 maxHeight={260}
-                rowKey={(r) => r.id}
+                rowKey={(r) => r.key}
                 initialSort={{ key: "commits", dir: "desc" }}
                 columns={[
-                  { key: "repo", header: "Repository", render: (r) => r.full_name },
+                  { key: "name", header: nameHeader, render: (r) => r.name, sortValue: (r) => r.name },
                   {
                     key: "commits",
                     header: "Commits",
@@ -254,8 +267,8 @@ export function Commits() {
           >
             <RankedBars
               valueLabel="commits"
-              data={(byRepo.data ?? []).slice(0, 12).map((r) => ({
-                name: r.full_name.split("/").pop() ?? r.full_name,
+              data={(ranked.data ?? []).slice(0, 12).map((r) => ({
+                name: r.name.split("/").pop() ?? r.name,
                 value: Number(r.commits),
               }))}
             />
@@ -264,16 +277,21 @@ export function Commits() {
 
         <Card>
           <CardHeader
-            title="Repository totals"
-            subtitle="Every selected repository with activity in this period"
+            title={byRepos ? "Repository totals" : "Contributor totals"}
+            subtitle={
+              byRepos
+                ? "Every selected repository with activity in this period"
+                : "Everyone with commits in the selected repositories and period"
+            }
+            actions={<BySwitch label="Totals by" value={by} onChange={setBy} />}
           />
           <DataTable
-            rows={byRepo.data ?? []}
+            rows={ranked.data ?? []}
             maxHeight={420}
-            rowKey={(r) => r.id}
+            rowKey={(r) => r.key}
             initialSort={{ key: "commits", dir: "desc" }}
             columns={[
-              { key: "repo", header: "Repository", render: (r) => r.full_name, sortValue: (r) => r.full_name },
+              { key: "name", header: nameHeader, render: (r) => r.name, sortValue: (r) => r.name },
               {
                 key: "commits",
                 header: "Commits",

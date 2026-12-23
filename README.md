@@ -107,7 +107,7 @@ and the app says so rather than rendering blank charts.
 | Community | `community/profile` | Health score + checklist coverage matrix |
 | Traffic | `traffic/*` | 14-day GitHub limit; accumulates locally, including referrer share |
 | Commits | `stats/commit_activity`, `stats/contributors` | Day-level detail covers 52 weeks |
-| Code frequency | `stats/code_frequency` | Additions/deletions around a zero baseline |
+| Code frequency | `stats/code_frequency` | Additions/deletions around a zero baseline, and lines changed per person or repository |
 | Punch card | `stats/punch_card` | **All-time only** — no date dimension exists |
 | Dependency graph | `dependency-graph/sbom` + Dependabot alerts | Sharing, version drift, and open alerts joined to drift |
 | Network | `branches`, `forks` | Branch/fork topology, not a commit graph |
@@ -116,7 +116,7 @@ and the app says so rather than rendering blank charts.
 | Actions performance | `actions/runs` | p50/p90/p99 duration, failure rates |
 | Ownership | `contributor_weeks` | Bus factor, concentration over time, people × repositories matrix — no GitHub equivalent |
 | Line ownership | Synced `git blame` snapshots | Org-wide surviving lines, co-author credit and identity merging; incremental Git-backed sync |
-| People | `contributor_weeks` + PRs | One person across the org, not across all of GitHub |
+| People | `contributor_weeks` + PRs | One person across the org, not across all of GitHub, or one repository and the people in it |
 | Roster | `contributor_weeks` | Arrivals, last-seen, and repositories left cold |
 | Scorecard | several | One ranked table joining concentration, health, alerts, open PRs, lead time, views |
 
@@ -392,9 +392,24 @@ draw a plausible curve.
 
 ## Breakdowns
 
+The cards on Contributors are one per person, or one per repository: *People /
+Repositories* above the grid switches the cards and the table under them, and leaves
+the org-wide chart alone. The two sides read the same rows, so they add up to the same
+total. The same switch is wherever a view can be read either way, and each place
+remembers its own choice:
+
+| Page | What switches |
+|---|---|
+| Contributors | The cards and the table |
+| Commits | The ranking and the totals table |
+| Code frequency | Lines changed. Repositories add up to the chart above; people can exceed it, as co-authors each get full credit |
+| Ownership | Commit share, and the concentration table |
+| Line ownership | Top owners or largest repositories, and concentration |
+| People | The list: one person's repositories, or one repository's people |
+
 The org-wide chart on Contributors can be split **by contributor** or **by
-repository** via *Break down*, and **all** contributor cards can be split **by
-repository** at once via the *Total / By repository* control above the grid. Both
+repository** via *Break down*, and **all** the cards can be split at once via the
+control above the grid: a person's *by repository*, a repository's *by person*. Both
 are stacked columns over the same weekly buckets, and both follow the range
 slider, so zooming rescopes the split too.
 
