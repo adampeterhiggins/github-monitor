@@ -980,7 +980,11 @@ export function Contributors() {
         }),
       );
     }
-    return out;
+    // With one person (or repository) behind every card there is nothing to split:
+    // each would be the same bars in that one's colour, with no legend to say whose.
+    // So the cards draw as totals, in their own colours, matching the chart above.
+    const drawn = new Set([...out.values()].flatMap((stack) => stack.series.map((sr) => sr.key)));
+    return drawn.size > 1 ? out : null;
   }, [cardSplit, byRepos, shownCards, daily, cardRepoWeekly.data, dailyCardRepo.data, cardBuckets, cardAxisWindow, visibleAxis, bucketStep, hideInactive, granularity, reading, metric, signedMetric, maxSeries, cumulative]);
 
   /**
