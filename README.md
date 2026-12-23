@@ -430,6 +430,10 @@ control above the grid: a person's *by repository*, a repository's *by person*. 
 are stacked columns over the same weekly buckets, and both follow the range
 slider, so zooming rescopes the split too.
 
+When only one person (or one repository) is behind every card, as when you filter to
+yourself, a split has nothing to separate. The cards then draw in their own colours, the
+ones they wear in the org-wide chart, rather than all in that one person's.
+
 The card split is one control rather than one per card, and it is served by a
 single query grouped by (contributor, repository, week) — per-card fetching would
 mean a couple of dozen round trips to answer one question.
