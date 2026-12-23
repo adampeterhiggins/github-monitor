@@ -14,6 +14,7 @@ import { selectOwnershipPeople, type OwnershipAccountIndex } from "../lib/owners
 import { measure, profileRender } from "../lib/perf";
 import { HeatMatrix, RankedBars, TimelineArea, type TimelineShape } from "./charts";
 import { BySwitch, useBy } from "./BySwitch";
+import { useLegendSelection } from "./legendSelection";
 import { ColorModeControl } from "./ColorModeControl";
 import { Button, ChartCard, Checkbox, DataTable, FilterPopover, LabeledControl, Segmented, SeriesLimitSlider, Slider, Spinner, full, parseSeriesLimit } from "./ui";
 
@@ -200,18 +201,10 @@ export function OwnershipHistoryChart({ histories, selectedLogins, repositories,
     return Number.isInteger(n) && n >= RATE_WINDOW.min && n <= RATE_WINDOW.max ? n : RATE_WINDOW.initial;
   });
   const [period, setPeriod] = useState<OwnershipPeriod>(() => storedTimeline().period);
-  const [activeKeys, setActiveKeys] = useState<Set<string>>(() => new Set());
   const [zoom, setZoom] = useState<{ from: number; to: number } | null>(null);
   const [plotRef, width] = useWidth<HTMLDivElement>();
   const chooseReading = useCallback((value: Aggregation) => remember("github-monitor.ownership.reading", value, setReading), []);
   const choosePeriod = useCallback((value: OwnershipPeriod) => { setZoom(null); remember("github-monitor.ownership.period", value, setPeriod); }, []);
-  const toggleKey = useCallback((key: string) => setActiveKeys((prev) => {
-    if (prev.size === 0) return new Set([key]);
-    const next = new Set(prev);
-    if (next.has(key)) next.delete(key);
-    else next.add(key);
-    return next;
-  }), []);
   const deferredSplit = useDeferredValue(split);
   const deferredLimit = useDeferredValue(seriesLimit);
   const deferredReading = useDeferredValue(reading);
@@ -236,6 +229,7 @@ export function OwnershipHistoryChart({ histories, selectedLogins, repositories,
     [histories, identity, selection, deferredSplit, deferredLimit, repoNames],
   );
   const keys = useMemo(() => series.map((item) => item.key), [series]);
+  const { activeKeys, toggleKey } = useLegendSelection(series);
   // Exact periods for the table, export and lookup. Worked out over all history
   // and cut to the page's period afterwards, so a trend starts already warmed up.
   const fullRows = useMemo(

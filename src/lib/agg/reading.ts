@@ -82,6 +82,12 @@ export function isSignedReading(aggregation: Aggregation): boolean {
   return aggregation === "change" || aggregation === "growth";
 }
 
+/** `from` inclusive, `to` exclusive, in unix seconds. */
+export interface Span {
+  from: number;
+  to: number;
+}
+
 /**
  * The stretch of time whose activity shows up in what a chart draws: `from`
  * inclusive, `to` exclusive, in unix seconds.
@@ -100,7 +106,7 @@ export function drawnSpan(
   visible: { fromMs: number; toMs: number } | null,
   granularity: Granularity,
   reading: Reading,
-): { from: number; to: number } | undefined {
+): Span | undefined {
   const buckets = [...new Set(weeks.map((w) => bucketStart(w, granularity)))];
   if (buckets.length === 0) return undefined;
   const shown = (b: number) =>
@@ -116,6 +122,29 @@ export function drawnSpan(
     reading.aggregation
   ];
   return { from: buckets[Math.max(0, first - reach)], to: bucketNextStart(buckets[last], granularity) };
+}
+
+/**
+ * Which activity earns a series its place, as `buildStacks` takes it.
+ *
+ * "Each period" draws the period's buckets and nothing else, so only those count.
+ * The other readings carry earlier history in, and there `hideInactive` decides
+ * whether someone quiet in the period is still drawn for what came before it or
+ * folded into "Other", which keeps the height of the whole right either way.
+ *
+ * `axis` are the period's buckets, `step` their length and `drawn` the reading's
+ * `drawnSpan`.
+ */
+export function seriesSpan(
+  axis: readonly number[],
+  step: number,
+  aggregation: Aggregation,
+  hideInactive: boolean,
+  drawn: Span | undefined,
+): { rankWithin?: Span; foldWithin?: Span } {
+  const within = axis.length > 0 ? { from: axis[0], to: axis[axis.length - 1] + step } : { from: 0, to: 0 };
+  if (aggregation === "period") return { rankWithin: within };
+  return hideInactive ? { rankWithin: within, foldWithin: drawn } : { rankWithin: drawn };
 }
 
 /** Whether the Window slider applies to the reading. */

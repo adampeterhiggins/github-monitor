@@ -23,6 +23,7 @@ import { formatShort, formatDate, weekTickFormatter } from "../lib/agg/weeks";
 import { downsampleRows, toShares } from "../lib/agg/series";
 import { fitAxis } from "../lib/viz/axis";
 import { compact, full, useChartHeight } from "./ui";
+import { useLegendSelection } from "./legendSelection";
 import { ColorSwatchButton } from "./ColorPicker";
 import { Area, Bar, ChartFrame, Line, Pie, Scatter } from "./chartMotion";
 
@@ -1838,6 +1839,10 @@ export function StackedDailyArea({
   const normalised = values === "share";
   const colorOf = useSeriesColor(palette, series);
   const colored = series.map((s) => ({ ...s, color: colorOf(s) }));
+  // Dims rather than removes, as in TimelineArea, and shares stay out of everything.
+  const { activeKeys, toggleKey } = useLegendSelection(series);
+  const filtered = colored.some((s) => activeKeys.has(s.key));
+  const isActive = (key: string) => !filtered || activeKeys.has(key);
 
   if (data.length === 0 || series.length === 0) return <NoData height={h} />;
 
@@ -1888,6 +1893,7 @@ export function StackedDailyArea({
               const raw = numeric.find((r) => r.day === label);
               const rows = colored
                 .map((s) => ({
+                  key: s.key,
                   label: s.label,
                   raw: Number(raw?.[s.key] ?? 0),
                   color: s.color,
@@ -1899,7 +1905,7 @@ export function StackedDailyArea({
                 <TooltipShell
                   palette={palette}
                   heading={formatDate(new Date(`${String(label)}T00:00:00Z`))}
-                  rows={rows.map((r) => ({
+                  rows={rows.filter((r) => isActive(r.key)).map((r) => ({
                     label: r.label,
                     value: normalised
                       ? `${share(total === 0 ? 0 : r.raw / total)} · ${full(r.raw)}`
@@ -1917,9 +1923,10 @@ export function StackedDailyArea({
               dataKey={s.key}
               stackId="referrers"
               stroke={s.color}
+              strokeOpacity={isActive(s.key) ? 1 : 0.18}
               strokeWidth={1.5}
               fill={s.color}
-              fillOpacity={0.85}
+              fillOpacity={isActive(s.key) ? 0.85 : 0.15}
               dot={false}
               activeDot={{ r: 3, strokeWidth: 2, stroke: palette.surface }}
             />
@@ -1927,7 +1934,7 @@ export function StackedDailyArea({
         </AreaChart>
       </ChartFrame>
       <div className="mt-2">
-        <ClickableLegend items={colored} isActive={() => true} shape="line" />
+        <ClickableLegend items={colored} isActive={isActive} onToggle={toggleKey} filtered={filtered} shape="line" />
       </div>
       <span className="sr-only">{valueLabel}</span>
     </div>

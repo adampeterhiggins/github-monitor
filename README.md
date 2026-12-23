@@ -390,6 +390,23 @@ rather than each view needing its own path. Both are pure functions in
 that dips, a roll-up that loses a bucket or misplaces a month boundary — all still
 draw a plausible curve.
 
+## Numbers and the period
+
+Totals, rankings, tables and lists always describe the selected period, and any zoom on
+top of it, whatever the chart beside them is doing. An all-time figure only appears next
+to the period's own, and says so. Counts from the daily log (*Per day*, or *PR commits
+only*) cover exactly the period's days. GitHub's own stats come in whole weeks, so
+otherwise the weeks a period starts and ends in count whole.
+
+Running totals, trends and changes carry on from all earlier history, so a running total
+does not restart at zero when you shorten the period. **Start running totals from this
+period**, in the period menu, turns that off. It moves the lines, not the numbers.
+
+**Hide inactive**, on Contributors and People, leaves out people and repositories with
+nothing in the period. It is on to begin with, and one choice for both pages. In a split
+running total their earlier work moves into **Other**, so the height of the whole stays
+right. Turn it off to list the quiet ones too, after everyone else.
+
 ## Breakdowns
 
 The cards on Contributors are one per person, or one per repository: *People /
@@ -419,12 +436,11 @@ mean a couple of dozen round trips to answer one question.
 
 The largest contributors or repositories are drawn on their own — eight unless you
 change *Show* — and the rest fold into a single muted **Other** band, which is honest
-about being an aggregate rather than posing as a category. "Largest" means by what is
-on screen: with all-time calculation and a short x-axis, a repository with nothing in
-the period is neither drawn nor listed. A running total does draw its whole past, so
-there it still is. The fold is total-preserving: `buildStacks` is tested to conserve
-the sum, to emit a row for weeks with no data so the axis has no holes, and to break
-ties deterministically so bands do not swap places between renders.
+about being an aggregate rather than posing as a category. "Largest" means in the
+selected period; *Numbers and the period* above says what happens to whoever was quiet
+in it. The fold is total-preserving: `buildStacks` is tested to conserve the sum, to
+emit a row for weeks with no data so the axis has no holes, and to break ties
+deterministically so bands do not swap places between renders.
 
 Every repository, person and referrer has **a colour of its own**, the same in every
 chart and under every filter and period. Colours are handed out busiest first, saved

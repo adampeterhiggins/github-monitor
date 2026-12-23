@@ -51,7 +51,7 @@ export function FilterBar({
       <span className="ml-auto text-[11px] tabular text-ink-muted">
         {period === "all"
           ? "All available history"
-          : `${formatDate(range.fromMs)} – ${formatDate(range.toMs)}${periodFilterValues ? " · values filtered" : ""}`}
+          : `${formatDate(range.fromMs)} – ${formatDate(range.toMs)}${periodFilterValues ? " · running totals start here" : ""}`}
       </span>
     </div>
   );
@@ -62,7 +62,7 @@ export function PeriodFilter() {
   const period = useApp((s) => s.period);
   const periodFilterValues = useApp((s) => s.periodFilterValues);
   const active = PERIODS.find((p) => p.id === period);
-  const suffix = periodFilterValues && period !== "all" ? " (values)" : "";
+  const suffix = periodFilterValues && period !== "all" ? " (from zero)" : "";
   return (
     <Dropdown label={`Period: ${active?.label ?? "Custom"}${suffix}`} width={252} align="left">
       {(close) => <PeriodMenu close={close} />}
@@ -269,10 +269,10 @@ function PeriodMenu({ close }: { close: () => void }) {
         <Checkbox
           checked={periodFilterValues}
           onChange={setPeriodFilterValues}
-          label="Filter values to period"
+          label="Start running totals from this period"
         />
         <p className="mt-1 pl-[22px] text-[11px] leading-snug text-ink-muted">
-          Recalculate cumulative totals and % shares using only records in this period.
+          When off, running totals and trends carry on from all earlier history. Totals, rankings and lists always cover this period only.
         </p>
       </div>
     </div>
