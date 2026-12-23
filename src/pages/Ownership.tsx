@@ -6,7 +6,8 @@ import { ReadingOptions, useReading } from "../components/ReadingChart";
 import { PERIODS, axisWeeksFor, dayKey, formatDate } from "../lib/agg/weeks";
 import { useApp } from "../lib/state/app";
 import { useVizPalette } from "../lib/viz/useVizPalette";
-import { seriesColorCycled } from "../lib/viz/palette";
+import { useEntityColors } from "../lib/viz/useEntityColors";
+import type { EntityRef } from "../lib/viz/entityColors";
 import { PageShell } from "../components/PageShell";
 import { DailyLines, HeatMatrix, Waffle, otherColor, type HeatTooltipContent } from "../components/charts";
 import {
@@ -174,25 +175,28 @@ export function Ownership() {
   const shareText = (n: number) =>
     concentrationMode === "change" ? `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(n)} pts` : `${n}%`;
 
+  const entityColor = useEntityColors(byPerson.slice(0, 8).map((p) => ({ kind: "person", key: p.login })));
   const waffle = useMemo(() => {
     const top = byPerson.slice(0, 8);
     const rest = byPerson.slice(8);
     const weights = [...top.map((p) => p.commits), rest.reduce((a, p) => a + p.commits, 0)];
     const units = allocateUnits(weights, 100);
-    const items = top.map((p, i) => ({
-      label: p.login,
-      count: units[i] ?? 0,
-      color: seriesColorCycled(palette, i),
-    }));
+    const items: Array<{ key: string; label: string; count: number; color: string; entity?: EntityRef }> = top.map(
+      (p, i) => {
+        const entity: EntityRef = { kind: "person", key: p.login };
+        return { key: p.login, label: p.login, count: units[i] ?? 0, color: entityColor(entity), entity };
+      },
+    );
     if (rest.length > 0) {
       items.push({
+        key: "other",
         label: `Other (${rest.length})`,
         count: units[top.length] ?? 0,
         color: otherColor(palette),
       });
     }
     return items;
-  }, [byPerson, palette]);
+  }, [byPerson, palette, entityColor]);
 
   const matrix = useMemo(() => {
     const people = take(byPerson, peopleLimit);

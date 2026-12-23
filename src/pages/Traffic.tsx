@@ -8,6 +8,7 @@ import {
   trafficReferrersOverTime,
 } from "../lib/db/queries";
 import { buildStacks } from "../lib/agg/stacks";
+import { DAY_SECONDS } from "../lib/agg/weeks";
 import { useApp } from "../lib/state/app";
 import { PageShell } from "../components/PageShell";
 import { DailyArea, RankedBars, StackedDailyArea } from "../components/charts";
@@ -72,6 +73,10 @@ export function Traffic() {
       weekOf: (r) => dayUnix(r.day),
       keyOf: (r) => r.referrer,
       labelOf: (r) => r.referrer,
+      entity: "referrer",
+      rankWithin: xAxisFilter
+        ? { from: dayUnix(scope.fromDay), to: dayUnix(scope.toDay) + DAY_SECONDS }
+        : undefined,
       valueOf: (r) => Number(r.count),
     });
     const allData = stacked.data.map((row, i) => {

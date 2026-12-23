@@ -13,6 +13,7 @@ import type { NormalizedRepoHistory } from "../lib/ownershipHistory";
 import { selectOwnershipPeople, type OwnershipAccountIndex } from "../lib/ownershipIdentity";
 import { measure, profileRender } from "../lib/perf";
 import { HeatMatrix, RankedBars, TimelineArea, type TimelineShape } from "./charts";
+import { ColorModeControl } from "./ColorModeControl";
 import { Button, ChartCard, Checkbox, DataTable, FilterPopover, LabeledControl, Segmented, SeriesLimitSlider, Slider, Spinner, full, parseSeriesLimit } from "./ui";
 
 type Summary = OwnershipSummary;
@@ -345,10 +346,10 @@ export function OwnershipHistoryChart({ histories, selectedLogins, repositories,
         <LabeledControl label="Show">
           <SeriesLimitSlider value={seriesLimit} disabled={singleSeries} onChange={(value) => remember("github-monitor.ownership.seriesLimit", value, setSeriesLimit)} />
         </LabeledControl>
+        <ColorModeControl disabled={singleSeries} />
         <Checkbox checked={hideOther} disabled={singleSeries || seriesLimit === "all"}
           onChange={(value) => remember("github-monitor.ownership.hideOther", value, setHideOther)}
           label={<span className="text-ink-secondary" title="Other stays in every share and total; it is only not drawn">Hide Other</span>} />
-        {seriesLimit === "all" && !singleSeries ? <p className="px-0.5 text-[11px] text-ink-muted">Every series is drawn. Past eight the colours repeat — the legend and tooltip still name each one.</p> : null}
         <Segmented ariaLabel="Stacking" stretch value={signedReading ? "overlaid" : stackMode} options={HISTORY_STACKS} disabled={singleSeries || signedReading} onChange={(value) => remember("github-monitor.ownership.stackMode", value, setStackMode)} />
         <Segmented ariaLabel="Values" stretch value={signedReading ? "total" : values} options={HISTORY_VALUES} disabled={singleSeries || signedReading} onChange={(value) => remember("github-monitor.ownership.valueMode", value, setValues)} />
         </FilterPopover>

@@ -12,8 +12,10 @@
  *   dark  — worst CVD 8.4, worst normal-vision 19.3, contrast all >= 3:1, all PASS.
  *
  * Rules that must hold at call sites:
- *   - assign slots in fixed order 1..8, never cycled; a 9th series folds to "Other"
- *   - color follows the entity, never its rank, so a filter never repaints survivors
+ *   - these eight are for fixed measures (opened and merged, views and clones),
+ *     assigned in order 1..8 and never cycled
+ *   - repositories, people and referrers take ENTITY_COLORS instead: color follows
+ *     the entity, never its rank, so no filter or chart repaints one
  *   - scatter / small-multiple forms cap at THREE series (all-pairs is a harder
  *     gate that the full eight cannot clear)
  */
@@ -22,7 +24,7 @@ export type VizMode = "light" | "dark";
 
 export interface VizPalette {
   mode: VizMode;
-  /** Categorical identity slots, in fixed assignment order. */
+  /** Slots for fixed measures, in assignment order. */
   series: readonly string[];
   /** Single-hue magnitude ramp, light -> dark (sequential encoding). */
   sequential: readonly string[];
@@ -61,6 +63,52 @@ const SERIES_DARK = [
   "#9085e9",
   "#e66767",
 ] as const;
+
+/**
+ * The colors a repository, person or referrer can be given and then keeps.
+ *
+ * SERIES above is only validated between neighbours in its fixed order: its orange
+ * and red are ΔE 7 apart. An entity keeps its color wherever it lands, so any two
+ * of these can touch, and they were chosen on every pair instead, by maximising
+ * the smallest distance across normal vision and simulated protanopia and
+ * deuteranopia. Earlier slots are the further apart, and go to the busiest entities.
+ *
+ *   light — worst pair ΔE 11.8 normal, 5.5 CVD
+ *   dark  — worst pair ΔE 10.3 normal, 4.7 CVD
+ *
+ * Twenty-four colors cannot all reach the CVD target of 8, so color is never the
+ * only cue: the legend, the tooltip and the table view name every series.
+ *
+ * This is the palette the app comes with; the user can change it (see
+ * `BUILT_IN_COLORS`). The position is what is stored in entity_colors, so append to
+ * this list but never reorder it: that would repaint everything.
+ */
+export const ENTITY_COLORS: ReadonlyArray<{ name: string; light: string; dark: string }> = [
+  { name: "Blue", light: "#2a78d6", dark: "#3987e5" },
+  { name: "Amber", light: "#eb9a04", dark: "#f9b227" },
+  { name: "Brick", light: "#86281d", dark: "#ad4b48" },
+  { name: "Aqua", light: "#4bbaa7", dark: "#36d2ba" },
+  { name: "Violet", light: "#6407af", dark: "#8b47c4" },
+  { name: "Olive green", light: "#5a9313", dark: "#5a9313" },
+  { name: "Orange", light: "#fb4c10", dark: "#fb4c10" },
+  { name: "Lilac", light: "#b463fa", dark: "#d2aff7" },
+  { name: "Plum", light: "#940672", dark: "#bb1891" },
+  { name: "Green", light: "#48c24e", dark: "#92db78" },
+  { name: "Pink", light: "#f985f0", dark: "#f579db" },
+  { name: "Dark green", light: "#016f4b", dark: "#157853" },
+  { name: "Teal", light: "#01948a", dark: "#269e8b" },
+  { name: "Navy", light: "#254c85", dark: "#3e66a1" },
+  { name: "Ochre", light: "#826000", dark: "#826000" },
+  { name: "Salmon", light: "#f58a8f", dark: "#fda4af" },
+  { name: "Crimson", light: "#c32851", dark: "#ed3575" },
+  { name: "Magenta", light: "#b931b3", dark: "#c75ae7" },
+  { name: "Mauve", light: "#7a5391", dark: "#9f6aa4" },
+  { name: "Sky blue", light: "#62b5fb", dark: "#63ade0" },
+  { name: "Indigo", light: "#3445d7", dark: "#5454ea" },
+  { name: "Terracotta", light: "#c0715c", dark: "#e88761" },
+  { name: "Periwinkle", light: "#8f87cf", dark: "#ab8efe" },
+  { name: "Rose", light: "#d664a3", dark: "#ce7fa0" },
+];
 
 /**
  * Blue 100..700. The full range is for *sequential* encoding, where the
@@ -137,20 +185,10 @@ export function seriesColor(palette: VizPalette, index: number): string | null {
 }
 
 /**
- * Slot colour with the hues reused past the eighth.
- *
- * The rule above holds for anything drawn by default, and this does not replace
- * it: folding the tail into "Other" is still what the charts do unless asked
- * otherwise. But "show every repository separately" is a legitimate thing to want
- * from a chart of forty repositories, and there is no ninth hue to give it —
- * inventing one would break the validated adjacency, and greying the tail would
- * make forty series indistinguishable rather than merely repeated.
- *
- * So the caller can opt into repetition, on the understanding that colour stops
- * being unique: identity then comes from the legend, which is ordered and
- * clickable, from the tooltip, which names every band, and from the table view
- * that every chart ships. Repetition is at least honest about being repetition;
- * a fabricated hue would not be.
+ * Slot colour with the hues reused past the eighth, for the parts of a whole that
+ * are neither a repository nor a person: the languages, directories and files of a
+ * treemap, where every cell is labelled. Anything with a colour of its own goes
+ * through `useEntityColors` instead.
  */
 export function seriesColorCycled(palette: VizPalette, index: number): string {
   return palette.series[index % palette.series.length];

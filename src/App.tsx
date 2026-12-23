@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { useApp, startThemeSync } from "./lib/state/app";
+import { loadEntityColors } from "./lib/state/entityColors";
 import { useUpdates } from "./lib/state/updates";
 import { useOrgVisibleRepos, useScopedRepoIds } from "./lib/hooks";
 import { syncProblems } from "./lib/db/queries";
@@ -88,6 +89,20 @@ function Shell() {
   }, [boot]);
 
   useEffect(() => startThemeSync(), []);
+
+  // Boot loads the chart colours; this runs again whenever a sync invalidates
+  // everything, to give one to each repository and person it brought in.
+  const db = useApp((s) => s.db);
+  useQuery({
+    queryKey: ["entity-colors"],
+    enabled: db != null,
+    queryFn: async () => {
+      await loadEntityColors(db!);
+      return true;
+    },
+    initialData: true,
+    staleTime: Infinity,
+  });
 
   // One updater poller for the whole app, so the sidebar badge and the Settings
   // card never issue competing checks.

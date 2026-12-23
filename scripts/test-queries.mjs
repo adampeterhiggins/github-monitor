@@ -60,6 +60,10 @@ const stacks = await bundle("src/lib/agg/stacks.ts", "stacks.cjs");
 const series = await bundle("src/lib/agg/series.ts", "series.cjs");
 const reading = await bundle("src/lib/agg/reading.ts", "reading.cjs");
 const weeksLib = await bundle("src/lib/agg/weeks.ts", "weeks.cjs");
+const entityColors = await bundle("src/lib/viz/entityColors.ts", "entity-colors.cjs");
+const entityColorsDb = await bundle("src/lib/db/entityColors.ts", "entity-colors-db.cjs");
+const vizPalette = await bundle("src/lib/viz/palette.ts", "viz-palette.cjs");
+const colorMath = await bundle("src/lib/viz/colorMath.ts", "color-math.cjs");
 const metrics = await bundle("src/lib/agg/metrics.ts", "metrics.cjs");
 const concentration = await bundle("src/lib/agg/concentration.ts", "concentration.cjs");
 const { splitStatements } = await bundle("src/lib/db/index.ts", "dbindex.cjs");
@@ -82,7 +86,7 @@ const T = (name, ok, detail) => {
     .filter((n) => !n.startsWith("sqlite_"));
   const expected = [
     "author_repo_probe", "branches", "code_frequency", "commit_activity", "commit_log", "community",
-    "contributor_weeks", "contributors", "dependabot_alerts", "dependencies", "forks",
+    "contributor_weeks", "contributors", "dependabot_alerts", "dependencies", "entity_colors", "forks",
     "issues", "meta", "participation", "public.repos", "pull_requests", "punchcard",
     "repo_selection", "repos", "saved_filters", "sync_state", "traffic_daily",
     "traffic_paths", "traffic_referrers", "workflow_runs",
@@ -1286,8 +1290,7 @@ T(
   T("the default eight leaves four in Other", eight.foldedCount === 4, `${eight.foldedCount} folded`);
   T("eight also conserves the total", drawn(eight) === grandTotal);
 
-  // "All": no Other band at all, and every entity keeps its own slot number so the
-  // chart can colour them — repeating hues past the eighth, deliberately.
+  // "All": no Other band at all, and every entity is a series of its own.
   const all = stacks.buildStacks({ ...input, maxSeries: Number.POSITIVE_INFINITY });
   T("showing all draws every entity", all.series.length === 12, `${all.series.length} series`);
   T("showing all folds nothing", all.foldedCount === 0);
@@ -1295,7 +1298,7 @@ T(
     all.series.every((s) => s.slot !== null));
   T("showing all conserves the total too", drawn(all) === grandTotal);
   T(
-    "slots keep counting past the palette's eight",
+    "ranks keep counting past eight",
     all.series[8].slot === 8 && all.series[11].slot === 11,
     all.series.map((s) => s.slot).join(","),
   );
@@ -1346,6 +1349,207 @@ T(
     "folding still sums the signed totals",
     byMagnitude.series.find((s) => s.key === "__other__").total === 500,
   );
+}
+
+/* ── Ranking by what is drawn ─────────────────────────────────────────────── */
+
+// With all-time calculation and a short x-axis, ranking over all time filled the
+// legend with repositories that had nothing on screen.
+{
+  const { drawnSpan } = reading;
+  const DAY = 86_400;
+  const days = Array.from({ length: 400 }, (_, i) => Date.UTC(2025, 0, 1) / 1000 + i * DAY);
+  const visible = { fromMs: days[380] * 1000, toMs: (days[389] + DAY) * 1000 - 1 };
+  const span = (aggregation, granularity = "day", window = 7) =>
+    drawnSpan(days, visible, granularity, { aggregation, window });
+
+  T("each period ranks by the days on screen", span("period").from === days[380] && span("period").to === days[390]);
+  T("a running total reaches back to the start", span("cumulative").from === days[0] && span("withRate").from === days[0]);
+  T("a trailing average reaches back as far as it averages", span("trend").from === days[374]);
+  T("its change reaches back over two windows", span("change").from === days[367]);
+  T("growth reaches back one period", span("growth").from === days[379]);
+  T("a reach past the start stops at it", span("change", "day", 300).from === days[0]);
+  T(
+    "a month that straddles the window counts whole",
+    span("period", "month").from === Date.UTC(2026, 0, 1) / 1000 && span("period", "month").to === Date.UTC(2026, 1, 1) / 1000,
+  );
+  T("with no window everything counts", drawnSpan(days, null, "day", { aggregation: "period", window: 7 }).from === days[0]);
+  T("an empty axis has no span", drawnSpan([], visible, "day", { aggregation: "period", window: 7 }) === undefined);
+
+  const rows = [
+    { w: days[10], k: "was-busy", v: 1000 },
+    { w: days[383], k: "quiet", v: 2 },
+    { w: days[384], k: "busy-now", v: 9 },
+    { w: days[385], k: "cancels-out", v: 5 },
+    { w: days[386], k: "cancels-out", v: -5 },
+  ];
+  const input = {
+    rows, weeks: days, weekOf: (r) => r.w, keyOf: (r) => r.k, labelOf: (r) => r.k, valueOf: (r) => r.v, entity: "repo",
+  };
+  const keys = (r) => r.series.map((s) => s.key).join(",");
+  const now = stacks.buildStacks({ ...input, rankWithin: span("period") });
+  T("a repository with nothing on screen is left out", keys(now) === "busy-now,quiet,cancels-out", keys(now));
+  T("series name the entity whose colour they wear", now.series[0].entity.kind === "repo" && now.series[0].entity.key === "busy-now");
+  const running = stacks.buildStacks({ ...input, rankWithin: span("cumulative") });
+  T("a running total keeps it, since its band is drawn", running.series[0].key === "was-busy", keys(running));
+  const folded = stacks.buildStacks({ ...input, maxSeries: 1, rankWithin: span("period") });
+  T("Other counts only what is on screen", folded.series[1].label === "Other (2)", folded.series[1].label);
+}
+
+/* ── Entity colours ───────────────────────────────────────────────────────── */
+
+{
+  const { assignSlots, fallbackSlot, entityKey, chartSlots, parsePalette, nextColorId, BUILT_IN_COLORS } = entityColors;
+  const ranked = Array.from({ length: 10 }, (_, i) => ({ key: `e${i}`, weight: 100 - i * 10 }));
+  const four = [0, 1, 2, 3];
+
+  const first = assignSlots(new Map(), ranked, four);
+  T("the busiest get a colour each", new Set(["e0", "e1", "e2", "e3"].map((k) => first.get(k))).size === 4);
+  T("sharing pairs the busiest with the quietest", first.get("e4") === first.get("e3") && first.get("e7") === first.get("e0"));
+  const uses = [0, 0, 0, 0];
+  for (const slot of first.values()) uses[slot]++;
+  T("no colour is shared more than it has to be", Math.max(...uses) - Math.min(...uses) <= 1, uses.join(","));
+
+  const reversed = [...ranked].reverse().map((r, i) => ({ key: r.key, weight: 1000 - i }));
+  T("a new order gives nothing out again", assignSlots(first, reversed, four).size === 0);
+  T("only the newcomer is given one", [...assignSlots(first, [{ key: "new", weight: 1 }, ...ranked], four).keys()].join() === "new");
+  T("an added colour goes to the next newcomer", assignSlots(first, [{ key: "new", weight: 1 }, ...ranked], [...four, 40]).get("new") === 40);
+  // Colour 0 has one busy holder, colour 1 three quiet ones.
+  const uneven = new Map([["busy", 0], ["q1", 1], ["q2", 1], ["q3", 1]]);
+  const joins = (weight) => assignSlots(uneven, [{ key: "busy", weight: 90 }, { key: "new", weight }, ...["q1", "q2", "q3"].map((key) => ({ key, weight: 2 }))], [0, 1]).get("new");
+  T("a busy newcomer joins the quiet ones, not its rival", joins(80) === 1);
+  T("a quiet one goes where there are fewer", joins(1) === 0);
+  T("a login's casing does not matter", entityKey({ kind: "person", key: "Alice" }) === "alice");
+
+  const names = Array.from({ length: 300 }, (_, i) => `someone-${i}`);
+  const ids = BUILT_IN_COLORS.map((c) => c.id);
+  T("an unsaved entity always falls to the same colour", names.every((n) => fallbackSlot(n, ids) === fallbackSlot(n, ids)));
+  T("and they spread over all of them", new Set(names.map((n) => fallbackSlot(n, ids))).size === ids.length);
+  T("adding a colour moves only those it takes", names.every((n) => [fallbackSlot(n, ids), 24].includes(fallbackSlot(n, [...ids, 24]))));
+
+  // Within one chart. a, b and c are in legend order; a and b both go by colour 1.
+  const refs = ["a", "b", "c"].map((key) => ({ kind: "repo", key }));
+  const goesBy = { a: 1, b: 1, c: 2 };
+  const slots = (mode, { chosen = [], seed, order = refs, palette = four } = {}) => {
+    const map = chartSlots({ refs: order, mode, ids: palette, seed, own: (r) => goesBy[r.key], picked: (r) => chosen.includes(r.key) });
+    return ["a", "b", "c"].map((k) => map.get(`repo:${k}`)).join(",");
+  };
+  T("fixed colours stand even when shared", slots("fixed") === "1,1,2", slots("fixed"));
+  T("no repeats: the smaller borrows a free one", slots("distinct") === "1,0,2", slots("distinct"));
+  T("by order: colours go down the legend", slots("ranked") === "0,1,2", slots("ranked"));
+  T("by order: a new order moves them", slots("ranked", { order: [...refs].reverse() }) === "2,1,0");
+  T("a chosen colour is worn in every mode", slots("distinct", { chosen: ["b"] }) === "0,1,2" && slots("ranked", { chosen: ["b"] }) === "0,1,2");
+  T("a chosen colour is kept out of the order", slots("ranked", { chosen: ["c"] }) === "0,1,2" && slots("ranked", { chosen: ["b"], order: [refs[1], refs[2], refs[0]] }) === "2,1,0");
+  T("a chart keeps what its page settled", slots("ranked", { seed: new Map([["repo:a", 3], ["repo:c", 0]]) }) === "3,1,0", slots("ranked", { seed: new Map([["repo:a", 3], ["repo:c", 0]]) }));
+  T("a short palette repeats rather than running out", slots("distinct", { palette: [1] }) === "1,1,2" && slots("ranked", { palette: [1] }) === "1,1,1", slots("ranked", { palette: [1] }));
+
+  T("no saved palette means the built-in one", parsePalette(null) === BUILT_IN_COLORS && parsePalette("") === BUILT_IN_COLORS);
+  T("a damaged one too", parsePalette("{") === BUILT_IN_COLORS && parsePalette("[]") === BUILT_IN_COLORS && parsePalette('[{"id":1,"light":"red","dark":"red"}]') === BUILT_IN_COLORS);
+  const custom = [...BUILT_IN_COLORS.slice(2), { id: 24, name: "Mine", light: "#123456", dark: "#abcdef" }];
+  T("a saved palette reads back as it was", JSON.stringify(parsePalette(JSON.stringify(custom))) === JSON.stringify(custom));
+  T("a new colour's id is never a built-in's", nextColorId(BUILT_IN_COLORS.slice(0, 3)) === 24 && nextColorId(custom) === 25);
+
+  // Against the database: what is saved stays, whatever happens to the data.
+  const { ensureEntityColors, listEntityColors, saveEntityColor, savePalette, loadPalette, clearGivenColors, clearPickedColors } = entityColorsDb;
+  const before = await ensureEntityColors(db);
+  const activeRepos = sqlite.prepare("SELECT repo_id FROM contributor_weeks UNION SELECT repo_id FROM commit_log").all().length;
+  T("every repository with commits has a colour", before.repo.size === activeRepos && activeRepos > 0, `${before.repo.size} of ${activeRepos}`);
+  T("people are keyed by lowercase login", before.person.size > 0 && [...before.person.keys()].every((k) => k === k.toLowerCase()));
+
+  const [repo, given] = [...before.repo][0];
+  const picked = (given.slot + 5) % 24;
+  await saveEntityColor(db, "repo", repo, { ...given, picked });
+  sqlite.prepare("INSERT INTO contributor_weeks (repo_id, login, week, commits) VALUES (987654, 'Newcomer', 1767225600, 5000)").run();
+  const after = await ensureEntityColors(db);
+  T("a chosen colour survives the next sync", after.repo.get(repo).picked === picked);
+  T("nobody's own colour moved", [...before.repo].every(([k, c]) => after.repo.get(k).slot === c.slot));
+  T("a new repository and person are given one", after.repo.has("987654") && after.person.has("newcomer"));
+  T("and it is saved", (await listEntityColors(db)).person.get("newcomer").slot === after.person.get("newcomer").slot);
+
+  // Take the chosen colour, and one that was given, out of the palette.
+  const lost = after.repo.get("987654").slot;
+  const smaller = BUILT_IN_COLORS.filter((c) => c.id !== picked && c.id !== lost);
+  await savePalette(db, smaller);
+  const cut = await ensureEntityColors(db, await loadPalette(db));
+  const wearing = [...cut.repo.values(), ...cut.person.values()].flatMap((c) => [c.slot, c.picked ?? c.slot]);
+  T("nothing wears a colour that was removed", !wearing.includes(picked) && !wearing.includes(lost));
+  T("whoever lost a chosen one goes back to its own", cut.repo.get(repo).picked === null);
+  T("everyone else keeps theirs", [...after.repo, ...after.person].every(([k, c]) => [picked, lost].includes(c.slot) || (cut.repo.get(k) ?? cut.person.get(k)).slot === c.slot));
+  await savePalette(db, null);
+  T("the built-in palette can be restored", JSON.stringify(await loadPalette(db)) === JSON.stringify(BUILT_IN_COLORS));
+
+  await saveEntityColor(db, "repo", repo, { ...cut.repo.get(repo), picked });
+  await clearGivenColors(db);
+  const fresh = await ensureEntityColors(db);
+  T("sharing out again keeps the chosen ones", fresh.repo.get(repo).picked === picked && fresh.repo.size === after.repo.size);
+  T("and starts again from the busiest", fresh.repo.get("987654").slot === (picked === 0 ? 1 : 0), String(fresh.repo.get("987654").slot));
+  await clearPickedColors(db);
+  T("chosen colours can all be reset", [...(await listEntityColors(db)).repo.values()].every((c) => c.picked === null));
+  sqlite.prepare("DELETE FROM contributor_weeks WHERE repo_id = 987654").run();
+  sqlite.prepare("DELETE FROM entity_colors").run();
+  sqlite.prepare("DELETE FROM meta WHERE key = 'chart_palette'").run();
+}
+
+// The palette editor's advice.
+{
+  const { suggestColor, colorDistance, tooClose, parseHex, counterpart, contrast } = colorMath;
+  const { ENTITY_COLORS } = vizPalette;
+  T("hex codes are read in any form", parseHex("ABC") === "#aabbcc" && parseHex(" #A1b2C3 ") === "#a1b2c3" && parseHex("#12") === null && parseHex("red") === null);
+  T("black on white is 21 to 1", Math.abs(contrast("#000000", "#ffffff") - 21) < 0.01);
+  T("no built-in colour is said to be too close to another", ["light", "dark"].every((m) =>
+    ENTITY_COLORS.every((c) => !tooClose(c[m], ENTITY_COLORS.filter((o) => o !== c), (o) => o[m]))));
+  T("a near copy is", tooClose("#2b79d7", ENTITY_COLORS, (o) => o.light)?.item.name === "Blue");
+  const eight = ENTITY_COLORS.slice(0, 8);
+  const next = suggestColor(eight);
+  const gap = (m) => Math.min(...eight.map((c) => colorDistance(c[m], next[m]).normal));
+  T("a suggestion stands apart in both themes", gap("light") >= 10 && gap("dark") >= 10, `${gap("light").toFixed(1)}, ${gap("dark").toFixed(1)}`);
+  const t0 = performance.now();
+  suggestColor(ENTITY_COLORS);
+  T("and is quick enough to make on a click", performance.now() - t0 < 200, `${Math.round(performance.now() - t0)} ms`);
+  T("a counterpart is a colour, lighter for dark", /^#[0-9a-f]{6}$/.test(counterpart("#254c85", "dark")) && contrast(counterpart("#254c85", "dark"), "#000000") > contrast("#254c85", "#000000"));
+}
+
+// Any two entity colours can end up touching, so every pair is held apart, not only
+// neighbours. ΔE is OKLab distance ×100, simulated as in Machado et al. 2009.
+{
+  const { ENTITY_COLORS } = vizPalette;
+  const linear = (hex) => [1, 3, 5].map((i) => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  const oklab = ([r, g, b]) => {
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    return [
+      0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+      1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+      0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+    ];
+  };
+  const see = {
+    normal: (c) => c,
+    protan: (c) => [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]]
+      .map((r) => Math.min(1, Math.max(0, r[0] * c[0] + r[1] * c[1] + r[2] * c[2]))),
+    deutan: (c) => [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.01182, 0.04294, 0.968881]]
+      .map((r) => Math.min(1, Math.max(0, r[0] * c[0] + r[1] * c[1] + r[2] * c[2]))),
+  };
+  const closest = (hexes, vision) => {
+    const labs = hexes.map((h) => oklab(see[vision](linear(h))));
+    let worst = Infinity;
+    for (let i = 0; i < labs.length; i++) for (let j = 0; j < i; j++) {
+      worst = Math.min(worst, 100 * Math.hypot(...labs[i].map((v, k) => v - labs[j][k])));
+    }
+    return worst;
+  };
+  for (const mode of ["light", "dark"]) {
+    const hexes = ENTITY_COLORS.map((c) => c[mode]);
+    const normal = closest(hexes, "normal");
+    const cvd = Math.min(closest(hexes, "protan"), closest(hexes, "deutan"));
+    T(`every pair of ${mode} entity colours is distinct`, normal >= 10 && cvd >= 4.5, `normal ${normal.toFixed(1)}, CVD ${cvd.toFixed(1)}`);
+    T(`the first eight ${mode} ones clearly so`, closest(hexes.slice(0, 8), "normal") >= 15, closest(hexes.slice(0, 8), "normal").toFixed(1));
+  }
+  T("entity colours have distinct names", new Set(ENTITY_COLORS.map((c) => c.name)).size === ENTITY_COLORS.length);
 }
 
 /* ── Period resolution ────────────────────────────────────────────────────── */

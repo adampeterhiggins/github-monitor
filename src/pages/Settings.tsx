@@ -14,6 +14,7 @@ import { BotPatternsPanel } from "../components/BotPatternsPanel";
 import { OwnershipMappingsPanel } from "../components/OwnershipMappingsPanel";
 import { UpdatePanel } from "../components/UpdatePanel";
 import { ThemeSettings } from "../components/ThemeSettings";
+import { ChartColorSettings } from "../components/ChartColorSettings";
 import { PageShell } from "../components/PageShell";
 import { BackupExportCard, BackupRestoreCard } from "../components/BackupPanel";
 
@@ -33,6 +34,7 @@ export type SettingsSubId =
   | "cache"
   | "backup"
   | "appearance"
+  | "chart-colours"
   | "updates"
   | "about";
 
@@ -68,6 +70,7 @@ export const SETTINGS_GROUPS: ReadonlyArray<{
     label: "Application",
     items: [
       { id: "appearance", label: "Appearance" },
+      { id: "chart-colours", label: "Chart colours" },
       { id: "updates", label: "Updates" },
       { id: "about", label: "About the data" },
     ],
@@ -155,6 +158,12 @@ export function Settings({ sub }: { sub: SettingsSubId }) {
       return (
         <SubPage title="Appearance" subtitle="Light, dark, or an imported VS Code theme">
           <ThemeSettings />
+        </SubPage>
+      );
+    case "chart-colours":
+      return (
+        <SubPage title="Chart colours" subtitle="The colours repositories, people and referrers wear, and how they are given out">
+          <ChartColorSettings />
         </SubPage>
       );
     case "updates":

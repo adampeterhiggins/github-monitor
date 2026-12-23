@@ -1,5 +1,14 @@
 import { DAY_SECONDS } from "./weeks";
-import { toCumulative, toGrowth, toRateChange, toRollingRate, type WideRow } from "./series";
+import {
+  bucketNextStart,
+  bucketStart,
+  toCumulative,
+  toGrowth,
+  toRateChange,
+  toRollingRate,
+  type Granularity,
+  type WideRow,
+} from "./series";
 
 /**
  * How a count-over-time chart reads its buckets: as they are, as a running
@@ -71,6 +80,42 @@ export function isCumulative(aggregation: Aggregation): boolean {
  */
 export function isSignedReading(aggregation: Aggregation): boolean {
   return aggregation === "change" || aggregation === "growth";
+}
+
+/**
+ * The stretch of time whose activity shows up in what a chart draws: `from`
+ * inclusive, `to` exclusive, in unix seconds.
+ *
+ * Series are ranked and listed by this rather than by the whole calculation. With
+ * all-time calculation and a ten-day x-axis, ranking over everything fills the
+ * legend with repositories that have nothing in those ten days and folds away ones
+ * that do. A running total does draw its whole past, so for those it reaches back
+ * to the start, and a trailing average reaches back as far as it averages.
+ *
+ * `weeks` are the bucket starts the calculation runs over, in order; `visible` is
+ * the x-axis window, or null when all of them are drawn.
+ */
+export function drawnSpan(
+  weeks: readonly number[],
+  visible: { fromMs: number; toMs: number } | null,
+  granularity: Granularity,
+  reading: Reading,
+): { from: number; to: number } | undefined {
+  const buckets = [...new Set(weeks.map((w) => bucketStart(w, granularity)))];
+  if (buckets.length === 0) return undefined;
+  const shown = (b: number) =>
+    visible == null || (b * 1000 <= visible.toMs && bucketNextStart(b, granularity) * 1000 > visible.fromMs);
+  const first = buckets.findIndex(shown);
+  // Nothing is on screen, so nothing counts.
+  if (first === -1) return { from: 0, to: 0 };
+  let last = first;
+  while (last + 1 < buckets.length && shown(buckets[last + 1])) last++;
+
+  const n = Math.max(1, Math.floor(reading.window));
+  const reach = { cumulative: first, withRate: first, period: 0, trend: n - 1, change: 2 * n - 1, growth: 1 }[
+    reading.aggregation
+  ];
+  return { from: buckets[Math.max(0, first - reach)], to: bucketNextStart(buckets[last], granularity) };
 }
 
 /** Whether the Window slider applies to the reading. */

@@ -36,6 +36,8 @@ import {
   type LoginRepoWeekRow,
 } from "../lib/db/queries";
 import { buildStacks } from "../lib/agg/stacks";
+import type { EntityRef } from "../lib/viz/entityColors";
+import { EntityColorScope } from "../lib/viz/useEntityColors";
 import {
   bucketLabel,
   bucketNextStart,
@@ -50,6 +52,7 @@ import {
 import {
   AGGREGATIONS as SHARED_AGGREGATIONS,
   applyReading,
+  drawnSpan,
   isAggregation,
   type Aggregation,
   type Reading,
@@ -66,6 +69,7 @@ import {
 import { CommitBackfillNotice } from "../components/CommitBackfillNotice";
 import { PrOnlyNote, PrOnlyToggle } from "../components/PrOnlyFilter";
 import { PageShell } from "../components/PageShell";
+import { ColorModeControl } from "../components/ColorModeControl";
 import { Sparkline, TimelineArea, type TimelineShape } from "../components/charts";
 import {
   Button,
@@ -193,7 +197,7 @@ function persist<T>(key: string, value: T, set: (v: T) => void) {
  * how tall each row draws, and re-deriving them is how they drift.
  */
 function buildCardChart(
-  series: Array<{ key: string; label: string; slot: number | null }>,
+  series: Array<{ key: string; label: string; slot: number | null; entity?: EntityRef }>,
   base: Array<Record<string, number>>,
   /** Running totals from before `base` begins; only read when cumulative. */
   baseline: Record<string, number> | undefined,
@@ -576,6 +580,7 @@ export function Contributors() {
    * contributor split reuses `perLogin` rather than issuing a second query.
    */
   const orgStack = useMemo(() => {
+    const rankWithin = drawnSpan(fullAxis, xAxisWindow, granularity, reading);
     if (breakdown === "contributor") {
       return buildStacks({
         rows: (daily ? dailyByLogin.data : perLogin.data) ?? [],
@@ -584,6 +589,8 @@ export function Contributors() {
         keyOf: (r) => r.login.toLowerCase(),
         labelOf: (r) => r.login,
         valueOf: (r) => metricValue(r, metric),
+        entity: "person",
+        rankWithin,
         rankBy: signedMetric ? Math.abs : undefined,
         maxSeries,
       });
@@ -596,6 +603,8 @@ export function Contributors() {
         keyOf: (r) => String(r.repo_id),
         labelOf: (r) => r.full_name.split("/").pop() ?? r.full_name,
         valueOf: (r) => metricValue(r, metric),
+        entity: "repo",
+        rankWithin,
         rankBy: signedMetric ? Math.abs : undefined,
         maxSeries,
       });
@@ -609,6 +618,9 @@ export function Contributors() {
     byRepoWeekly.data,
     dailyByRepo.data,
     fullAxis,
+    xAxisWindow,
+    granularity,
+    reading,
     metric,
     signedMetric,
     maxSeries,
@@ -622,7 +634,7 @@ export function Contributors() {
    */
   const orgChart = useMemo(() => {
     const series = orgStack
-      ? orgStack.series.map((sr) => ({ key: sr.key, label: sr.label, slot: sr.slot }))
+      ? orgStack.series.map((sr) => ({ key: sr.key, label: sr.label, slot: sr.slot, entity: sr.entity }))
       : [{ key: "total", label: metricLabel(metric), slot: 0 }];
 
     const base: Array<Record<string, number>> = orgStack
@@ -876,6 +888,10 @@ export function Contributors() {
       else rowsByLogin.set(key, [row]);
     }
     const out = new Map<string, ReturnType<typeof buildStacks>>();
+    // Only a running total draws what came before the buckets on screen.
+    const rankWithin = drawnSpan(
+      cumulative ? cardBuckets.all : cardBuckets.buckets, cardAxisWindow, granularity, reading,
+    );
     for (const [login, rows] of rowsByLogin) {
       out.set(
         login,
@@ -886,6 +902,8 @@ export function Contributors() {
           keyOf: (r) => String(r.repo_id),
           labelOf: (r) => r.full_name.split("/").pop() ?? r.full_name,
           valueOf: (r) => metricValue(r, metric),
+          entity: "repo",
+          rankWithin,
           rankBy: signedMetric ? Math.abs : undefined,
           maxSeries,
           baselineBefore: cumulative && cardBuckets.cut != null ? cardBuckets.cut : undefined,
@@ -893,7 +911,7 @@ export function Contributors() {
       );
     }
     return out;
-  }, [cardSplit, shownCards, daily, cardRepoWeekly.data, dailyCardRepo.data, cardBuckets, metric, signedMetric, maxSeries, cumulative]);
+  }, [cardSplit, shownCards, daily, cardRepoWeekly.data, dailyCardRepo.data, cardBuckets, cardAxisWindow, granularity, reading, metric, signedMetric, maxSeries, cumulative]);
 
   /**
    * Every visible card's chart, plus the bounds that fit all of them.
@@ -908,12 +926,11 @@ export function Contributors() {
    */
   const cardCharts = useMemo(() => {
     const { buckets, cut, all } = cardBuckets;
-    const plainSeries = [{ key: "value", label: metric, slot: 0 }];
     const charts = shownCards.map((c) => {
       const stack = cardStacks?.get(c.login.toLowerCase());
       if (stack) {
         return buildCardChart(
-          stack.series.map((sr) => ({ key: sr.key, label: sr.label, slot: sr.slot })),
+          stack.series.map((sr) => ({ key: sr.key, label: sr.label, slot: sr.slot, entity: sr.entity })),
           stack.data,
           stack.baseline,
           true,
@@ -931,7 +948,8 @@ export function Contributors() {
         }
       }
       return buildCardChart(
-        plainSeries,
+        // In the person's own colour, so a card matches their band in the chart above.
+        [{ key: "value", label: metric, slot: 0, entity: { kind: "person", key: c.login } }],
         buckets.map((week) => ({ week, value: metricValue(rows?.get(week), metric) })),
         { value: before },
         false,
@@ -946,6 +964,18 @@ export function Contributors() {
       ...wholeBounds(chartBounds(charts, drawStack !== "overlaid")),
     };
   }, [shownCards, cardStacks, cardBuckets, daily, dailyByLoginMap, byLogin, metric, granularity, cumulative, reading, drawStack, cardAxisWindow]);
+
+  /**
+   * What the page shows, the headline chart first and then the cards from the top:
+   * who has first call on a colour when they are settled per page rather than fixed.
+   */
+  const colorRefs = useMemo(
+    () =>
+      [...(orgStack?.series ?? []), ...[...cardCharts.byLogin.values()].flatMap((c) => c.series)].flatMap(
+        (s) => s.entity ?? [],
+      ),
+    [orgStack, cardCharts],
+  );
 
   /**
    * Whether anything behind the filter button is off its default. Marks the
@@ -1031,18 +1061,13 @@ export function Contributors() {
             onChange={(v) => persist("github-monitor.seriesLimit", v, setSeriesLimit)}
           />
         </LabeledControl>
+        <ColorModeControl />
         <Checkbox
           checked={hideOther}
           disabled={seriesLimit === "all" || cardSplit === "none"}
           onChange={(v: boolean) => persist("github-monitor.hideOther", v, setHideOther)}
           label={<span className="text-ink-secondary" title="Other stays in every share and total; it is only not drawn">Hide Other</span>}
         />
-        {seriesLimit === "all" ? (
-          <p className="px-0.5 text-[11px] text-ink-muted">
-            Past eight series the colours repeat — the legend and tooltip still name
-            each one.
-          </p>
-        ) : null}
         <Segmented
           ariaLabel="Stacking"
           stretch
@@ -1097,6 +1122,18 @@ export function Contributors() {
     return masterSeries.filter((row) => buckets.has(row.week) && row.value !== 0);
   }, [masterSeries, visibleAxis]);
   const grandTotal = cards.reduce((a, c) => a + c[metric], 0);
+  /**
+   * What the bars on screen add up to, when the total beside them covers all time.
+   * Counted from the buckets drawn, so it follows the brush and a month that only
+   * partly falls in the period counts whole, as its bar does.
+   */
+  const shownTotal = useMemo(() => {
+    if (!xAxisWindow) return null;
+    const drawn = new Set(
+      orgChart.data.slice(brushRange.startIndex, brushRange.endIndex + 1).map((row) => row.week),
+    );
+    return masterSeries.reduce((a, d) => (drawn.has(bucketStart(d.week, granularity)) ? a + d.value : a), 0);
+  }, [xAxisWindow, orgChart.data, brushRange, masterSeries, granularity]);
   const valueLabel =
     aggregation === "trend" || aggregation === "change"
       ? `${metricLabel(metric).toLowerCase()} per ${{ day: "day", week: "week", month: "month", quarter: "quarter" }[granularity]}`
@@ -1199,6 +1236,7 @@ export function Contributors() {
         </>
       }
     >
+      <EntityColorScope refs={colorRefs}>
       <div className="flex flex-col gap-4">
         <CommitBackfillNotice repoIds={scope.repoIds} />
         <PrOnlyNote />
@@ -1246,18 +1284,13 @@ export function Contributors() {
                     onChange={(v) => persist("github-monitor.seriesLimit", v, setSeriesLimit)}
                   />
                 </LabeledControl>
+                <ColorModeControl />
                 <Checkbox
                   checked={hideOther}
                   disabled={seriesLimit === "all" || breakdown === "none"}
                   onChange={(v: boolean) => persist("github-monitor.hideOther", v, setHideOther)}
                   label={<span className="text-ink-secondary" title="Other stays in every share and total; it is only not drawn">Hide Other</span>}
                 />
-                {seriesLimit === "all" ? (
-                  <p className="px-0.5 text-[11px] text-ink-muted">
-                    Past eight series the colours repeat — the legend and tooltip still name
-                    each one.
-                  </p>
-                ) : null}
                 <Segmented
                   ariaLabel="Stacking"
                   stretch
@@ -1301,7 +1334,9 @@ export function Contributors() {
                 </Button>
               ) : null}
               <span className="mr-1 text-[12px] tabular text-ink-secondary">
-                {full(grandTotal)} total
+                {shownTotal != null
+                  ? `${full(shownTotal)} shown · ${full(grandTotal)} all-time`
+                  : `${full(grandTotal)} total`}
               </span>
             </>
           }
@@ -1503,6 +1538,7 @@ export function Contributors() {
           </>
         )}
       </div>
+      </EntityColorScope>
     </PageShell>
   );
 }
@@ -1645,6 +1681,7 @@ const ContributorCardView = memo(function ContributorCardView({
         <Sparkline
           data={chart.data as Array<{ week: number; value: number }>}
           metricLabel={metric}
+          entity={chart.series[0].entity}
           yMax={yMax}
           yMin={yMin}
           height={72}

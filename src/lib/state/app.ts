@@ -26,6 +26,7 @@ import {
   getThemeDefinition,
   subscribeToCustomThemes,
 } from "../theme/palette";
+import { loadEntityColors } from "./entityColors";
 import { readBotPatterns, writeBotPatterns } from "../bots";
 
 export type ThemeMode = "system" | "light" | "dark";
@@ -310,6 +311,9 @@ export const useApp = create<AppState>((set, get) => ({
         getPausedOrgs(),
         getLogin(),
         getMeta(db, "last_sync_at"),
+        // Before the first chart is drawn, so none of them changes colour as it
+        // appears. Charts still work without it, so it must not stop the app.
+        loadEntityColors(db).catch((err) => console.error("Could not load chart colours", err)),
       ]);
       set({ db, token, orgs, pausedOrgs, login, lastSyncAt, booted: true, bootError: null });
       if (orgs.length) await get().refreshRepos();

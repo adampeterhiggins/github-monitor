@@ -15,12 +15,15 @@ import {
   ZAxis,
 } from "recharts";
 import { useLayoutEffect, useMemo, useState, type FocusEvent, type MouseEvent } from "react";
+import type { EntityRef } from "../lib/viz/entityColors";
+import { useEntityColors } from "../lib/viz/useEntityColors";
 import { useVizPalette } from "../lib/viz/useVizPalette";
 import { sequentialStep, seriesColorCycled, OTHER_COLOR, type VizPalette } from "../lib/viz/palette";
 import { formatShort, formatDate, weekTickFormatter } from "../lib/agg/weeks";
 import { downsampleRows, toShares } from "../lib/agg/series";
 import { fitAxis } from "../lib/viz/axis";
 import { compact, full, useChartHeight } from "./ui";
+import { ColorSwatchButton } from "./ColorPicker";
 import { Area, Bar, ChartFrame, Line, Pie, Scatter } from "./chartMotion";
 
 /**
@@ -268,6 +271,16 @@ export function WeeklyColumns({
 
 
 
+/**
+ * The colour of each of a chart's series: its entity's, wherever it stands for one,
+ * muted ink for "Other", and otherwise the slot of a fixed measure.
+ */
+function useSeriesColor(palette: VizPalette, series: readonly StackSeriesSpec[]): (series: StackSeriesSpec) => string {
+  const entityColor = useEntityColors(series.flatMap((s) => s.entity ?? []));
+  return (s) =>
+    s.slot == null ? palette.inkMuted : s.entity ? entityColor(s.entity) : seriesColorCycled(palette, s.slot);
+}
+
 /* ── Timeline area chart ──────────────────────────────────────────────────── */
 
 export type TimelineShape = "area" | "line" | "bar";
@@ -385,12 +398,8 @@ export function TimelineArea({
      own share reads better than stacked boundaries anyway. */
   const stackOffset = normalised && stacked && shape !== "line" ? "sign" : undefined;
 
-  const colored = series.map((s) => ({
-    ...s,
-    /* "Other" is muted ink; a real series takes its slot, and past the eighth the
-       hues repeat — see seriesColorCycled for why that is the lesser evil. */
-    color: s.slot == null ? palette.inkMuted : seriesColorCycled(palette, s.slot),
-  }));
+  const colorOf = useSeriesColor(palette, series);
+  const colored = series.map((s) => ({ ...s, color: colorOf(s) }));
 
   /**
    * Selecting from the legend dims the rest rather than removing it.
@@ -450,6 +459,12 @@ export function TimelineArea({
   // Fitted to every series, not just the highlighted ones: highlighting only dims
   // the rest, so the axis must stay put for them to keep their place.
   const fit = yFit ? fitAxis(visible, drawn.map((s) => s.key), stacked && shape !== "line", normalised) : null;
+
+  /* Zooming can leave a repository or person with nothing on screen, and the legend
+     should name what is there. A selected one stays, or it could not be unselected. */
+  const listed = drawn.filter(
+    (s) => !s.entity || activeKeys?.has(s.key) || visible.some((row) => (row[s.key] ?? 0) !== 0),
+  );
 
   const axes = (
     <>
@@ -556,6 +571,7 @@ export function TimelineArea({
                 stackId={stacked ? "stack" : undefined}
                 fill={s.color}
                 fillOpacity={dim(s.key)}
+                segmentGap={stacked && drawn.length > 1}
                 maxBarSize={BAR_MAX}
                 radius={!stacked || i === drawn.length - 1 ? geom.radius : [0, 0, 0, 0]}
               />
@@ -615,7 +631,7 @@ export function TimelineArea({
       {drawn.length >= 2 ? (
         <div className="mt-2">
           <ClickableLegend
-            items={drawn.map((s) => ({ key: s.key, label: s.label, color: s.color }))}
+            items={listed}
             isActive={isActive}
             onToggle={onToggleKey}
             filtered={filtered}
@@ -633,6 +649,9 @@ export function TimelineArea({
  * Inactive entries drop to 35% rather than losing their swatch, so the set of
  * series stays legible while filtered — hiding them would make it impossible to
  * find what you switched off.
+ *
+ * The swatch of a repository, person or referrer is a button of its own, which
+ * changes its colour.
  */
 export function ClickableLegend({
   items,
@@ -641,7 +660,7 @@ export function ClickableLegend({
   filtered = false,
   shape = "rect",
 }: {
-  items: Array<{ key: string; label: string; color: string }>;
+  items: ReadonlyArray<{ key: string; label: string; color: string; entity?: EntityRef }>;
   isActive: (key: string) => boolean;
   onToggle?: (key: string) => void;
   /** Whether anything is selected, which decides what a click will do. */
@@ -653,7 +672,10 @@ export function ClickableLegend({
       {items.map((it) => {
         const active = isActive(it.key);
         return (
-          <li key={it.key}>
+          <li key={it.key} className="flex items-center transition-opacity" style={{ opacity: active ? 1 : 0.35 }}>
+            {it.entity ? (
+              <ColorSwatchButton entity={it.entity} label={it.label} color={it.color} shape={shape} others={items} />
+            ) : null}
             <button
               type="button"
               onClick={() => onToggle?.(it.key)}
@@ -670,18 +692,19 @@ export function ClickableLegend({
                       ? `Remove ${it.label} from the selection`
                       : `Add ${it.label} to the selection`
               }
-              className="flex items-center gap-1.5 rounded px-1 py-0.5 text-[11px] text-ink-secondary transition-opacity hover:bg-wash disabled:cursor-default"
-              style={{ opacity: active ? 1 : 0.35 }}
+              className="flex items-center gap-1.5 rounded px-1 py-0.5 text-[11px] text-ink-secondary hover:bg-wash disabled:cursor-default disabled:hover:bg-transparent"
             >
-              <span
-                aria-hidden="true"
-                style={{
-                  background: it.color,
-                  width: shape === "line" ? 12 : 9,
-                  height: shape === "line" ? 2 : 9,
-                  borderRadius: shape === "line" ? 1 : 2,
-                }}
-              />
+              {it.entity ? null : (
+                <span
+                  aria-hidden="true"
+                  style={{
+                    background: it.color,
+                    width: shape === "line" ? 12 : 9,
+                    height: shape === "line" ? 2 : 9,
+                    borderRadius: shape === "line" ? 1 : 2,
+                  }}
+                />
+              )}
               {it.label}
             </button>
           </li>
@@ -694,8 +717,10 @@ export function ClickableLegend({
 export interface StackSeriesSpec {
   key: string;
   label: string;
-  /** 0..7 for a categorical slot; null renders as the muted "Other" band. */
+  /** The palette slot of a fixed measure; null renders as the muted "Other" band. */
   slot: number | null;
+  /** The repository, person or referrer this stands for, whose own colour it wears. */
+  entity?: EntityRef;
 }
 
 /* ── Sparkline (contributor cards) ────────────────────────────────────────── */
@@ -703,7 +728,7 @@ export interface StackSeriesSpec {
 export function Sparkline({
   data,
   height = 56,
-  colorIndex = 0,
+  entity,
   metricLabel,
   yMax,
   yMin = 0,
@@ -711,7 +736,8 @@ export function Sparkline({
 }: {
   data: WeekDatum[];
   height?: number;
-  colorIndex?: number;
+  /** Whose colour the bars wear. Without one they take the first palette slot. */
+  entity?: EntityRef;
   metricLabel: string;
   /** Thin the bars to about one per pixel of plot, as `TimelineArea` does. */
   downsample?: Downsample;
@@ -725,9 +751,8 @@ export function Sparkline({
 }) {
   const palette = useVizPalette();
   const h = useHeight(height);
-  // Small multiples all carry the same single series, so the all-pairs series cap
-  // does not bite here — every card is slot 1.
-  const color = palette.series[colorIndex] ?? palette.series[0];
+  const entityColor = useEntityColors(entity ? [entity] : []);
+  const color = entity ? entityColor(entity) : palette.series[0];
   const [frame, setFrame] = useState<HTMLDivElement | null>(null);
   const width = useElementWidth(downsample ? frame : null);
   // The right-hand axis and margins take about 40px.
@@ -1750,7 +1775,7 @@ export function HeatMatrix({
 export function Waffle({
   cells,
 }: {
-  cells: Array<{ label: string; count: number; color: string }>;
+  cells: Array<{ key: string; label: string; count: number; color: string; entity?: EntityRef }>;
 }) {
   const palette = useVizPalette();
   const squares: Array<{ label: string; color: string }> = [];
@@ -1777,11 +1802,9 @@ export function Waffle({
         ))}
       </div>
       <div className="mt-2">
-        <Legend
-          shape="rect"
-          items={cells
-            .filter((c) => c.count > 0)
-            .map((c) => ({ label: `${c.label} (${c.count})`, color: c.color }))}
+        <ClickableLegend
+          isActive={() => true}
+          items={cells.filter((c) => c.count > 0).map((c) => ({ ...c, label: `${c.label} (${c.count})` }))}
         />
       </div>
       <p className="mt-1 text-[10px] text-ink-muted" style={{ color: palette.inkMuted }}>
@@ -1813,10 +1836,8 @@ export function StackedDailyArea({
   const palette = useVizPalette();
   const h = useHeight(height);
   const normalised = values === "share";
-  const colored = series.map((s) => ({
-    ...s,
-    color: s.slot == null ? palette.inkMuted : seriesColorCycled(palette, s.slot),
-  }));
+  const colorOf = useSeriesColor(palette, series);
+  const colored = series.map((s) => ({ ...s, color: colorOf(s) }));
 
   if (data.length === 0 || series.length === 0) return <NoData height={h} />;
 
@@ -1906,7 +1927,7 @@ export function StackedDailyArea({
         </AreaChart>
       </ChartFrame>
       <div className="mt-2">
-        <Legend items={colored.map((s) => ({ label: s.label, color: s.color }))} />
+        <ClickableLegend items={colored} isActive={() => true} shape="line" />
       </div>
       <span className="sr-only">{valueLabel}</span>
     </div>

@@ -1,5 +1,6 @@
 import { isBotIdentity } from "./bots";
 import { NO_CONTRIBUTORS } from "./contributorSelection";
+import type { EntityRef } from "./viz/entityColors";
 
 /**
  * Who a Git author is, for line ownership.
@@ -281,6 +282,14 @@ export interface ResolvedPerson {
   emails: string[];
   /** Lowercase tokens the shared selection can hold for this person. */
   selectionTokens: string[];
+}
+
+/**
+ * The person as the charts' colours know them: by login, so they look the same here
+ * as on the commit pages, or by their own key when no account was matched.
+ */
+export function personEntity(person: Pick<ResolvedPerson, "key" | "login">): EntityRef {
+  return { kind: "person", key: person.login ?? person.key };
 }
 
 interface PersonBuilder {

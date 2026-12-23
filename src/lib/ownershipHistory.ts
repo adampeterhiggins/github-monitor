@@ -1,7 +1,8 @@
 import type { OwnershipHistoryPoint, OwnershipHistorySeries, OwnershipHistorySplit, OwnershipReading } from "./lineOwnership";
 import {
-  OwnershipIdentityIndex, selectOwnershipPeople, toAccountIndex, withNoreplyLogins, type OwnershipAccountIndex,
+  OwnershipIdentityIndex, personEntity, selectOwnershipPeople, toAccountIndex, withNoreplyLogins, type OwnershipAccountIndex,
 } from "./ownershipIdentity";
+import type { EntityRef } from "./viz/entityColors";
 
 /**
  * Daily ownership history, from saved rows to chart rows.
@@ -256,11 +257,14 @@ export function projectOwnershipHistory(
   const dayCount = Math.round((max - min) / DAY) + 1;
   const keyNames: string[] = [];
   const labels: string[] = [];
+  /** Whose colour each key wears; none for the single total. */
+  const entities: EntityRef[] = [];
   const perRepo: Array<{ history: NormalizedRepoHistory; events: Events; include: ((key: number) => boolean) | null }> = [];
   if (split === "people") {
     for (const person of identity.index.people) {
       keyNames.push(person.key);
       labels.push(person.label);
+      entities.push(personEntity(person));
     }
     for (const history of present) {
       perRepo.push({ history, events: personEvents(history, identity), include: selection ? (key) => selection.has(key) : null });
@@ -268,6 +272,7 @@ export function projectOwnershipHistory(
   } else if (split === "repository") {
     present.forEach((history, i) => {
       keyNames.push(`repo:${history.repoId}`);
+      entities.push({ kind: "repo", key: String(history.repoId) });
       labels.push(options.repoNames?.get(history.repoId) ?? `Repository ${history.repoId}`);
       perRepo.push({ history, events: totalEvents(history, identity, selection, i), include: null });
     });
@@ -319,7 +324,7 @@ export function projectOwnershipHistory(
   const keptSlot = new Int32Array(keyNames.length).fill(-1);
   kept.forEach((key, slot) => { keptSlot[key] = slot; });
   const series = [
-    ...kept.map((key, slot) => ({ key: keyNames[key], label: labels[key], slot })),
+    ...kept.map((key, slot) => ({ key: keyNames[key], label: labels[key], slot, entity: entities[key] })),
     ...(hasRest ? [{ key: "other", label: "Other", slot: null as number | null }] : []),
   ];
 
