@@ -309,6 +309,29 @@ export interface ContributorRepoRow {
   repo_id: number;
 }
 
+export interface RepoBoundsRow {
+  repo_id: number;
+  first_week: number;
+  last_week: number;
+}
+
+/** `contributorWeekBounds` for repositories: each one's first and last week with commits. */
+export async function repoWeekBounds(
+  db: Database,
+  repoIds: readonly number[],
+): Promise<RepoBoundsRow[]> {
+  if (repoIds.length === 0) return [];
+  const p = new Params();
+  const ids = p.in(repoIds);
+  return db.select<RepoBoundsRow[]>(
+    `SELECT repo_id, MIN(week) AS first_week, MAX(week) AS last_week
+     FROM contributor_weeks
+     WHERE commits > 0 AND repo_id IN ${ids}
+     GROUP BY repo_id`,
+    p.values,
+  );
+}
+
 /**
  * Which repositories each contributor has commits in, across the whole cache.
  *
@@ -1131,6 +1154,40 @@ export async function codeFrequencyWeekly(
 }
 
 /** Punch card totals. GitHub's payload has no contributor dimension. */
+export interface RepoLinesRow {
+  id: number;
+  full_name: string;
+  additions: number;
+  deletions: number;
+}
+
+/**
+ * `codeFrequencyWeekly` summed per repository, from the same source it uses, so
+ * the repositories add up to the weeks: unfiltered, a co-authored commit's lines
+ * count once rather than once per author.
+ */
+export async function codeFrequencyByRepo(
+  db: Database,
+  repoIds: readonly number[],
+  fromWeek: number,
+  toWeek: number,
+  logins: Logins = null,
+): Promise<RepoLinesRow[]> {
+  if (logins && logins.length > 0) return commitsByRepo(db, repoIds, fromWeek, toWeek, logins);
+  const p = new Params();
+  const from = p.add(fromWeek);
+  const to = p.add(toWeek);
+  const ids = p.in(repoIds);
+  return db.select<RepoLinesRow[]>(
+    `SELECT r.id, r.full_name, SUM(cf.additions) AS additions, SUM(cf.deletions) AS deletions
+     FROM code_frequency cf
+     JOIN repos r ON r.id = cf.repo_id
+     WHERE cf.week >= ${from} AND cf.week <= ${to} AND cf.repo_id IN ${ids}
+     GROUP BY r.id, r.full_name`,
+    p.values,
+  );
+}
+
 export async function punchcardTotals(
   db: Database,
   repoIds: readonly number[],
@@ -1170,6 +1227,88 @@ export async function commitsByRepo(
      WHERE cw.week >= ${from} AND cw.week <= ${to} AND cw.repo_id IN ${ids}${loginClause}
      GROUP BY r.id, r.full_name
      ORDER BY commits DESC`,
+    p.values,
+  );
+}
+
+export interface PersonTotalsRow {
+  login: string;
+  commits: number;
+  additions: number;
+  deletions: number;
+}
+
+/**
+ * `commitsByRepo` from the other side: commits and lines per person, casings
+ * merged. Given one repository it is that repository's list of people.
+ */
+export async function commitsByPerson(
+  db: Database,
+  repoIds: readonly number[],
+  fromWeek: number,
+  toWeek: number,
+  logins: Logins = null,
+): Promise<PersonTotalsRow[]> {
+  const p = new Params();
+  const from = p.add(fromWeek);
+  const to = p.add(toWeek);
+  const ids = p.in(repoIds);
+  const loginClause = p.loginFilter("cw.login", logins);
+  return db.select<PersonTotalsRow[]>(
+    `SELECT MIN(cw.login) AS login,
+            SUM(cw.commits)   AS commits,
+            SUM(cw.additions) AS additions,
+            SUM(cw.deletions) AS deletions
+     FROM contributor_weeks cw
+     JOIN repos r ON r.id = cw.repo_id
+     WHERE cw.week >= ${from} AND cw.week <= ${to} AND cw.repo_id IN ${ids}${loginClause}
+     GROUP BY LOWER(cw.login)
+     HAVING commits > 0
+     ORDER BY commits DESC`,
+    p.values,
+  );
+}
+
+export interface RepoSummary {
+  id: number;
+  full_name: string;
+  html_url: string | null;
+  commits: number;
+  additions: number;
+  deletions: number;
+  /** People with commits in the period. */
+  people: number;
+  /** All-time commits, so a repository quiet in the period is still listed. */
+  commits_all: number;
+}
+
+/** `listContributors` for repositories: every one with commits, quiet in the period or not. */
+export async function listRepoSummaries(
+  db: Database,
+  repoIds: readonly number[],
+  fromWeek: number,
+  toWeek: number,
+  logins: Logins = null,
+): Promise<RepoSummary[]> {
+  const p = new Params();
+  const ids = p.in(repoIds);
+  const loginClause = p.loginFilter("cw.login", logins);
+  const from = p.add(fromWeek);
+  const to = p.add(toWeek);
+  const inPeriod = `cw.week >= ${from} AND cw.week <= ${to}`;
+  return db.select<RepoSummary[]>(
+    `SELECT r.id, r.full_name, r.html_url,
+            SUM(CASE WHEN ${inPeriod} THEN cw.commits   ELSE 0 END) AS commits,
+            SUM(CASE WHEN ${inPeriod} THEN cw.additions ELSE 0 END) AS additions,
+            SUM(CASE WHEN ${inPeriod} THEN cw.deletions ELSE 0 END) AS deletions,
+            COUNT(DISTINCT CASE WHEN ${inPeriod} AND cw.commits > 0 THEN LOWER(cw.login) END) AS people,
+            SUM(cw.commits) AS commits_all
+     FROM contributor_weeks cw
+     JOIN repos r ON r.id = cw.repo_id
+     WHERE cw.repo_id IN ${ids}${loginClause}
+     GROUP BY r.id, r.full_name, r.html_url
+     HAVING commits_all > 0
+     ORDER BY commits DESC, commits_all DESC`,
     p.values,
   );
 }
@@ -1242,6 +1381,63 @@ export function prCommitsByRepo(
   );
 }
 
+/** PR-only `commitsByPerson`. */
+export function prCommitsByPerson(
+  db: Database,
+  repoIds: readonly number[],
+  fromWeek: number,
+  toWeek: number,
+  logins: Logins = null,
+): Promise<PersonTotalsRow[]> {
+  const p = new Params();
+  const from = p.add(fromWeek);
+  const to = p.add(lastDay(toWeek));
+  const ids = p.in(repoIds);
+  const loginClause = p.loginFilter("cl.login", logins);
+  return db.select(
+    `SELECT MIN(cl.login) AS login,
+            COUNT(*) AS commits,
+            COALESCE(SUM(cl.additions), 0) AS additions,
+            COALESCE(SUM(cl.deletions), 0) AS deletions
+     FROM commit_log cl
+     JOIN repos r ON r.id = cl.repo_id
+     WHERE cl.day >= ${from} AND cl.day <= ${to} AND cl.repo_id IN ${ids}${loginClause} AND cl.is_pr = 1
+     GROUP BY LOWER(cl.login)
+     ORDER BY commits DESC`,
+    p.values,
+  );
+}
+
+/** PR-only `listRepoSummaries`. */
+export function prRepoSummaries(
+  db: Database,
+  repoIds: readonly number[],
+  fromWeek: number,
+  toWeek: number,
+  logins: Logins = null,
+): Promise<RepoSummary[]> {
+  const p = new Params();
+  const ids = p.in(repoIds);
+  const loginClause = p.loginFilter("cl.login", logins);
+  const from = p.add(fromWeek);
+  const to = p.add(lastDay(toWeek));
+  const inPeriod = `cl.day >= ${from} AND cl.day <= ${to}`;
+  return db.select(
+    `SELECT r.id, r.full_name, r.html_url,
+            SUM(CASE WHEN ${inPeriod} THEN 1 ELSE 0 END) AS commits,
+            COALESCE(SUM(CASE WHEN ${inPeriod} THEN cl.additions END), 0) AS additions,
+            COALESCE(SUM(CASE WHEN ${inPeriod} THEN cl.deletions END), 0) AS deletions,
+            COUNT(DISTINCT CASE WHEN ${inPeriod} THEN LOWER(cl.login) END) AS people,
+            COUNT(*) AS commits_all
+     FROM commit_log cl
+     JOIN repos r ON r.id = cl.repo_id
+     WHERE cl.repo_id IN ${ids}${loginClause} AND cl.is_pr = 1
+     GROUP BY r.id, r.full_name, r.html_url
+     ORDER BY commits DESC, commits_all DESC`,
+    p.values,
+  );
+}
+
 /**
  * PR commits per day of the week, 0 = Sunday. Unlike `commitActivityDaily` this
  * has a contributor dimension and no 52-week limit, since it reads the log.
@@ -1309,6 +1505,35 @@ export function prCodeFrequencyWeekly(
      )
      GROUP BY week
      ORDER BY week`,
+    p.values,
+  );
+}
+
+/** PR-only `codeFrequencyByRepo`, counting lines as `prCodeFrequencyWeekly` does. */
+export async function prCodeFrequencyByRepo(
+  db: Database,
+  repoIds: readonly number[],
+  fromWeek: number,
+  toWeek: number,
+  logins: Logins = null,
+): Promise<RepoLinesRow[]> {
+  if (logins && logins.length > 0) return prCommitsByRepo(db, repoIds, fromWeek, toWeek, logins);
+  const p = new Params();
+  const from = p.add(fromWeek);
+  const to = p.add(lastDay(toWeek));
+  const ids = p.in(repoIds);
+  return db.select<RepoLinesRow[]>(
+    `SELECT r.id, r.full_name,
+            COALESCE(SUM(c.additions), 0) AS additions,
+            COALESCE(SUM(c.deletions), 0) AS deletions
+     FROM (
+       SELECT cl.repo_id, MAX(cl.additions) AS additions, MAX(cl.deletions) AS deletions
+       FROM commit_log cl
+       WHERE cl.day >= ${from} AND cl.day <= ${to} AND cl.repo_id IN ${ids} AND cl.is_pr = 1
+       GROUP BY cl.repo_id, cl.sha
+     ) c
+     JOIN repos r ON r.id = c.repo_id
+     GROUP BY r.id, r.full_name`,
     p.values,
   );
 }

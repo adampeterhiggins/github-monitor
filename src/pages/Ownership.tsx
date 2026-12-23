@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useScope, useScopedQuery } from "../lib/hooks";
-import { contributorWeeklyByLogin, ownershipCells } from "../lib/db/queries";
+import { contributorWeeklyByLogin, ownershipCells, type OwnershipCell } from "../lib/db/queries";
 import { allocateUnits, concentration, rollingConcentration } from "../lib/agg/concentration";
 import { ReadingOptions, useReading } from "../components/ReadingChart";
 import { PERIODS, axisWeeksFor, dayKey, formatDate } from "../lib/agg/weeks";
@@ -8,6 +8,7 @@ import { useApp } from "../lib/state/app";
 import { useVizPalette } from "../lib/viz/useVizPalette";
 import { useEntityColors } from "../lib/viz/useEntityColors";
 import type { EntityRef } from "../lib/viz/entityColors";
+import { BySwitch, useBy } from "../components/BySwitch";
 import { PageShell } from "../components/PageShell";
 import { DailyLines, HeatMatrix, Waffle, otherColor, type HeatTooltipContent } from "../components/charts";
 import {
@@ -68,6 +69,41 @@ function take<T>(items: T[], limit: MatrixLimit): T[] {
   return limit === "all" ? items : items.slice(0, limit);
 }
 
+interface CellGroup {
+  key: string;
+  name: string;
+  commits: number;
+  /** Commits per entry on the other side. */
+  counts: number[];
+  /** The other side's largest entry. */
+  top: string;
+}
+
+/** Total a person × repository grid along one side, busiest first. */
+function groupCells(
+  rows: readonly OwnershipCell[],
+  keyOf: (r: OwnershipCell) => string,
+  nameOf: (r: OwnershipCell) => string,
+  otherOf: (r: OwnershipCell) => string,
+): CellGroup[] {
+  const map = new Map<string, CellGroup & { most: number }>();
+  for (const r of rows) {
+    const commits = Number(r.commits);
+    let group = map.get(keyOf(r));
+    if (!group) {
+      group = { key: keyOf(r), name: nameOf(r), commits: 0, counts: [], top: "", most: 0 };
+      map.set(group.key, group);
+    }
+    group.commits += commits;
+    group.counts.push(commits);
+    if (commits > group.most) {
+      group.most = commits;
+      group.top = otherOf(r);
+    }
+  }
+  return [...map.values()].sort((a, b) => b.commits - a.commits || a.name.localeCompare(b.name));
+}
+
 export function Ownership() {
   const scope = useScope();
   const period = useApp((s) => s.period);
@@ -82,6 +118,9 @@ export function Ownership() {
   const [cellSize, setCellSize] = useState(DEFAULT_CELL);
   const [gap, setGap] = useState(DEFAULT_GAP);
   const [borders, setBorders] = useState(DEFAULT_BORDERS);
+
+  const [shareBy, setShareBy] = useBy("ownership-share", "people");
+  const [concentrationBy, setConcentrationBy] = useBy("ownership-concentration", "repos");
 
   const cells = useScopedQuery("ownership-cells", scope, (db) =>
     ownershipCells(db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek, scope.logins),
@@ -98,41 +137,23 @@ export function Ownership() {
 
   const rows = cells.data ?? [];
 
-  const byPerson = useMemo(() => {
-    const map = new Map<string, { login: string; commits: number }>();
-    for (const r of rows) {
-      const key = r.login.toLowerCase();
-      const seen = map.get(key);
-      if (seen) seen.commits += Number(r.commits);
-      else map.set(key, { login: r.login, commits: Number(r.commits) });
-    }
-    return [...map.values()].sort((a, b) => b.commits - a.commits || a.login.localeCompare(b.login));
-  }, [rows]);
-
-  const byRepo = useMemo(() => {
-    const map = new Map<
-      number,
-      { repo_id: number; full_name: string; commits: number; counts: number[]; topLogin: string }
-    >();
-    for (const r of rows) {
-      const commits = Number(r.commits);
-      const seen = map.get(r.repo_id);
-      if (!seen) {
-        map.set(r.repo_id, {
-          repo_id: r.repo_id,
-          full_name: r.full_name,
-          commits,
-          counts: [commits],
-          topLogin: r.login,
-        });
-        continue;
-      }
-      seen.commits += commits;
-      seen.counts.push(commits);
-      if (commits > Math.max(...seen.counts.slice(0, -1), 0)) seen.topLogin = r.login;
-    }
-    return [...map.values()].sort((a, b) => b.commits - a.commits || a.full_name.localeCompare(b.full_name));
-  }, [rows]);
+  /** Both sides of the same cells: each entry's commits, how they divide, and where most of them sit. */
+  const byPerson = useMemo(
+    () => groupCells(rows, (r) => r.login.toLowerCase(), (r) => r.login, (r) => r.full_name).map((g) => ({
+      ...g,
+      login: g.name,
+    })),
+    [rows],
+  );
+  const byRepo = useMemo(
+    () => groupCells(rows, (r) => String(r.repo_id), (r) => r.full_name, (r) => r.login).map((g) => ({
+      ...g,
+      repo_id: Number(g.key),
+      full_name: g.name,
+      topLogin: g.top,
+    })),
+    [rows],
+  );
 
   const org = useMemo(() => concentration(byPerson.map((p) => p.commits)), [byPerson]);
 
@@ -175,16 +196,21 @@ export function Ownership() {
   const shareText = (n: number) =>
     concentrationMode === "change" ? `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(n)} pts` : `${n}%`;
 
-  const entityColor = useEntityColors(byPerson.slice(0, 8).map((p) => ({ kind: "person", key: p.login })));
+  const shares = shareBy === "people" ? byPerson : byRepo;
+  const shareRefs = useMemo(
+    () => shares.slice(0, 8).map((g): EntityRef => ({ kind: shareBy === "people" ? "person" : "repo", key: g.key })),
+    [shares, shareBy],
+  );
+  const entityColor = useEntityColors(shareRefs);
   const waffle = useMemo(() => {
-    const top = byPerson.slice(0, 8);
-    const rest = byPerson.slice(8);
-    const weights = [...top.map((p) => p.commits), rest.reduce((a, p) => a + p.commits, 0)];
+    const top = shares.slice(0, 8);
+    const rest = shares.slice(8);
+    const weights = [...top.map((g) => g.commits), rest.reduce((a, g) => a + g.commits, 0)];
     const units = allocateUnits(weights, 100);
     const items: Array<{ key: string; label: string; count: number; color: string; entity?: EntityRef }> = top.map(
-      (p, i) => {
-        const entity: EntityRef = { kind: "person", key: p.login };
-        return { key: p.login, label: p.login, count: units[i] ?? 0, color: entityColor(entity), entity };
+      (g, i) => {
+        const entity = shareRefs[i];
+        return { key: g.key, label: repoShort(g.name), count: units[i] ?? 0, color: entityColor(entity), entity };
       },
     );
     if (rest.length > 0) {
@@ -196,7 +222,7 @@ export function Ownership() {
       });
     }
     return items;
-  }, [byPerson, palette, entityColor]);
+  }, [shares, shareRefs, palette, entityColor]);
 
   const matrix = useMemo(() => {
     const people = take(byPerson, peopleLimit);
@@ -295,13 +321,10 @@ export function Ownership() {
     };
   }, [byPerson, byRepo, rows, peopleLimit, repoLimit, rowsAre, org.total]);
 
-  const repoTable = useMemo(
-    () =>
-      byRepo.map((r) => {
-        const c = concentration(r.counts);
-        return { ...r, ...c };
-      }),
-    [byRepo],
+  const perRepo = concentrationBy === "repos";
+  const concentrationRows = useMemo(
+    () => (perRepo ? byRepo : byPerson).map((g) => ({ ...g, ...concentration(g.counts) })),
+    [perRepo, byRepo, byPerson],
   );
 
   return (
@@ -412,14 +435,20 @@ export function Ownership() {
           title="Commit share"
           subtitle="One hundred squares, one percent each"
           loading={cells.isFetching}
+          actions={<BySwitch label="Commit share by" value={shareBy} onChange={setShareBy} />}
           table={
-            <DataTable
-              rows={byPerson}
+            <DataTable<CellGroup>
+              rows={shares}
               maxHeight={320}
-              rowKey={(r) => r.login}
+              rowKey={(r) => r.key}
               initialSort={{ key: "commits", dir: "desc" }}
               columns={[
-                { key: "login", header: "Contributor", render: (r) => r.login, sortValue: (r) => r.login },
+                {
+                  key: "name",
+                  header: shareBy === "people" ? "Contributor" : "Repository",
+                  render: (r) => r.name,
+                  sortValue: (r) => r.name,
+                },
                 {
                   key: "commits",
                   header: "Commits",
@@ -443,34 +472,39 @@ export function Ownership() {
 
         <Card>
           <CardHeader
-            title="Per-repository concentration"
-            subtitle="Repositories whose commits sit with the fewest people rise to the top"
+            title={perRepo ? "Per-repository concentration" : "Per-person concentration"}
+            subtitle={
+              perRepo
+                ? "Repositories whose commits sit with the fewest people rise to the top"
+                : "People whose commits sit in the fewest repositories rise to the top"
+            }
+            actions={<BySwitch label="Concentration per" value={concentrationBy} onChange={setConcentrationBy} />}
           />
-          <DataTable
-            rows={repoTable}
+          <DataTable<CellGroup & ReturnType<typeof concentration>>
+            rows={concentrationRows}
             maxHeight={340}
             empty="No commits in this selection"
-            rowKey={(r) => r.repo_id}
+            rowKey={(r) => r.key}
             initialSort={{ key: "top1", dir: "desc" }}
             columns={[
               {
-                key: "repo",
-                header: "Repository",
-                render: (r) => r.full_name,
-                sortValue: (r) => r.full_name,
+                key: "name",
+                header: perRepo ? "Repository" : "Contributor",
+                render: (r) => r.name,
+                sortValue: (r) => r.name,
               },
               {
-                key: "people",
-                header: "People",
+                key: "count",
+                header: perRepo ? "People" : "Repositories",
                 align: "right",
                 render: (r) => full(r.contributors),
                 sortValue: (r) => r.contributors,
               },
               {
                 key: "top",
-                header: "Top person",
-                render: (r) => r.topLogin,
-                sortValue: (r) => r.topLogin,
+                header: perRepo ? "Top person" : "Top repository",
+                render: (r) => repoShort(r.top),
+                sortValue: (r) => r.top,
               },
               {
                 key: "top1",

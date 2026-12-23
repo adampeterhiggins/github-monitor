@@ -1,7 +1,15 @@
 import { useMemo } from "react";
 import { useScope, useScopedQuery } from "../lib/hooks";
-import { codeFrequencyWeekly, prCodeFrequencyWeekly } from "../lib/db/queries";
+import {
+  codeFrequencyByRepo,
+  codeFrequencyWeekly,
+  commitsByPerson,
+  prCodeFrequencyByRepo,
+  prCodeFrequencyWeekly,
+  prCommitsByPerson,
+} from "../lib/db/queries";
 import { useApp } from "../lib/state/app";
+import { BySwitch, useBy } from "../components/BySwitch";
 import { CommitBackfillNotice } from "../components/CommitBackfillNotice";
 import { PrOnlyNote, PrOnlyToggle } from "../components/PrOnlyFilter";
 import { axisWeeksFor, formatDate } from "../lib/agg/weeks";
@@ -29,6 +37,36 @@ export function CodeFrequency() {
         db, scope.repoIds, scope.range.fromWeek, scope.range.toWeek, scope.logins,
       ),
     { key: String(prOnly) },
+  );
+
+  const [by, setBy] = useBy("code-frequency", "repos");
+  const byRepos = by === "repos";
+  /**
+   * Repositories come from the chart's own source and add up to it. People come
+   * from the per-account stats, which credit a co-authored commit to each author.
+   */
+  const changed = useScopedQuery(
+    "code-frequency-by",
+    scope,
+    async (db) => {
+      const { fromWeek, toWeek } = scope.range;
+      const rows = byRepos
+        ? (await (prOnly ? prCodeFrequencyByRepo : codeFrequencyByRepo)(db, scope.repoIds, fromWeek, toWeek, scope.logins)).map(
+            (r) => ({ ...r, key: String(r.id), name: r.full_name }),
+          )
+        : (await (prOnly ? prCommitsByPerson : commitsByPerson)(db, scope.repoIds, fromWeek, toWeek, scope.logins)).map(
+            (r) => ({ ...r, key: r.login.toLowerCase(), name: r.login }),
+          );
+      return rows
+        .map(({ key, name, additions, deletions }) => {
+          const added = Number(additions);
+          const deleted = Number(deletions);
+          return { key, name, additions: added, deletions: deleted, churn: added + deleted };
+        })
+        .filter((r) => r.churn > 0)
+        .sort((a, b) => b.churn - a.churn);
+    },
+    { key: `${by}:${prOnly}` },
   );
 
   const axisWeeks = useMemo(
@@ -165,6 +203,63 @@ export function CodeFrequency() {
           </ReadingChart>
         </ChartCard>
 
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+        <ChartCard
+          title={byRepos ? "Lines changed by repository" : "Lines changed by person"}
+          subtitle={
+            byRepos
+              ? "Top 12 by additions plus deletions"
+              : "Top 12 by additions plus deletions. Co-authors each get full credit"
+          }
+          loading={changed.isFetching}
+          actions={<BySwitch label="Rank lines changed by" value={by} onChange={setBy} />}
+          table={
+            <DataTable
+              rows={changed.data ?? []}
+              maxHeight={340}
+              rowKey={(r) => r.key}
+              initialSort={{ key: "churn", dir: "desc" }}
+              columns={[
+                {
+                  key: "name",
+                  header: byRepos ? "Repository" : "Contributor",
+                  render: (r) => r.name,
+                  sortValue: (r) => r.name,
+                },
+                {
+                  key: "additions",
+                  header: "Additions",
+                  align: "right",
+                  render: (r) => full(r.additions),
+                  sortValue: (r) => r.additions,
+                },
+                {
+                  key: "deletions",
+                  header: "Deletions",
+                  align: "right",
+                  render: (r) => full(r.deletions),
+                  sortValue: (r) => r.deletions,
+                },
+                {
+                  key: "churn",
+                  header: "Churn",
+                  align: "right",
+                  render: (r) => full(r.churn),
+                  sortValue: (r) => r.churn,
+                },
+              ]}
+            />
+          }
+        >
+          <RankedBars
+            valueLabel="lines changed"
+            data={(changed.data ?? []).slice(0, 12).map((r) => ({
+              name: r.name.split("/").pop() ?? r.name,
+              value: r.churn,
+            }))}
+          />
+        </ChartCard>
+
         <ChartCard
           title="Busiest weeks by churn"
           subtitle="Top 12 weeks by additions plus deletions"
@@ -197,6 +292,7 @@ export function CodeFrequency() {
               }))}
           />
         </ChartCard>
+        </div>
       </div>
     </PageShell>
   );

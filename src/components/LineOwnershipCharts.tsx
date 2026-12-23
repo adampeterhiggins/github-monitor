@@ -13,6 +13,7 @@ import type { NormalizedRepoHistory } from "../lib/ownershipHistory";
 import { selectOwnershipPeople, type OwnershipAccountIndex } from "../lib/ownershipIdentity";
 import { measure, profileRender } from "../lib/perf";
 import { HeatMatrix, RankedBars, TimelineArea, type TimelineShape } from "./charts";
+import { BySwitch, useBy } from "./BySwitch";
 import { ColorModeControl } from "./ColorModeControl";
 import { Button, ChartCard, Checkbox, DataTable, FilterPopover, LabeledControl, Segmented, SeriesLimitSlider, Slider, Spinner, full, parseSeriesLimit } from "./ui";
 
@@ -397,8 +398,41 @@ export function LineOwnershipCharts({ summary, repositories, loading }: {
     const data = summary.byRepository[i];
     return { ...repo, ...data, topAuthor: data.authors[0]?.author ?? "—", topShare: data.authors[0]?.share ?? 0 };
   }).sort((a, b) => b.topShare - a.topShare || b.totalLines - a.totalLines || a.name.localeCompare(b.name)), [summary, repositories]);
+  const [ownersBy, setOwnersBy] = useBy("line-owners", "people");
+  const [concentrationBy, setConcentrationBy] = useBy("line-concentration", "repos");
   const topAuthors = summary.authors.slice(0, 12);
   const topRepos = repoRows.filter((r) => r.totalLines > 0).slice(0, 12);
+  /** Repositories by how much of everything selected they hold, the other reading of "Top owners". */
+  const reposBySize = useMemo(() => repoRows.filter((r) => r.totalLines > 0)
+    .map((r) => ({ ...r, share: summary.totalLines ? r.totalLines / summary.totalLines : 0 }))
+    .sort((a, b) => b.totalLines - a.totalLines || a.name.localeCompare(b.name)), [repoRows, summary.totalLines]);
+  /** Each person's largest repository, as a share of all the lines they are credited with. */
+  const peopleRows = useMemo(() => {
+    const largest = new Map<string, { repo: string; lines: number; repos: number }>();
+    for (const repo of repoRows) {
+      for (const a of repo.authors) {
+        if (a.lines <= 0) continue;
+        const seen = largest.get(a.key);
+        if (!seen) largest.set(a.key, { repo: repo.name, lines: a.lines, repos: 1 });
+        else {
+          seen.repos += 1;
+          if (a.lines > seen.lines) Object.assign(seen, { repo: repo.name, lines: a.lines });
+        }
+      }
+    }
+    return summary.authors.filter((a) => a.lines > 0).map((a) => {
+      const top = largest.get(a.key);
+      return { key: a.key, name: a.author, lines: a.lines, repos: top?.repos ?? 0, topRepo: top?.repo ?? "—", topShare: (top?.lines ?? 0) / a.lines };
+    }).sort((a, b) => b.topShare - a.topShare || b.lines - a.lines || a.name.localeCompare(b.name));
+  }, [summary.authors, repoRows]);
+  /**
+   * Charted for the largest owners only. Ranked by share alone, the top is always
+   * people whose few lines are all in one place, a wall of 100% bars.
+   */
+  const topPeople = useMemo(() => {
+    const largest = new Set([...peopleRows].sort((a, b) => b.lines - a.lines).slice(0, 12).map((r) => r.key));
+    return peopleRows.filter((r) => largest.has(r.key));
+  }, [peopleRows]);
   const matrix = useMemo(() => {
     const count = limit === "all" ? Infinity : Number(limit);
     const people = summary.authors.slice(0, count);
@@ -415,9 +449,15 @@ export function LineOwnershipCharts({ summary, repositories, loading }: {
 
   return <>
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-      <ChartCard title="Top owners" loading={loading}
-        subtitle={`${topAuthors.length < summary.authors.length ? `Top ${topAuthors.length} of ${full(summary.authors.length)} identities` : "Every credited identity"} · share of surviving lines`}
-        table={<DataTable rows={summary.authors} rowKey={(a) => a.key} maxHeight={400} initialSort={{ key: "lines", dir: "desc" }} empty="No surviving lines match these filters." columns={[
+      <ChartCard title={ownersBy === "people" ? "Top owners" : "Largest repositories"} loading={loading}
+        actions={<BySwitch label="Surviving lines by" value={ownersBy} onChange={setOwnersBy} />}
+        subtitle={ownersBy === "repos" ? `${topRepos.length < reposBySize.length ? `Top ${topRepos.length} of ${full(reposBySize.length)} repositories` : "Every repository with lines"} · share of surviving lines` : `${topAuthors.length < summary.authors.length ? `Top ${topAuthors.length} of ${full(summary.authors.length)} identities` : "Every credited identity"} · share of surviving lines`}
+        table={ownersBy === "repos" ? <DataTable rows={reposBySize} rowKey={(r) => r.id} maxHeight={400} initialSort={{ key: "lines", dir: "desc" }} empty="No surviving lines match these filters." columns={[
+          { key: "repo", header: "Repository", render: (r) => r.name, sortValue: (r) => r.name },
+          { key: "lines", header: "Lines", align: "right", render: (r) => full(r.totalLines), sortValue: (r) => r.totalLines },
+          { key: "share", header: "Share", align: "right", render: (r) => share(r.share), sortValue: (r) => r.share },
+          { key: "people", header: "People", align: "right", render: (r) => full(r.authors.length), sortValue: (r) => r.authors.length },
+        ]} /> : <DataTable rows={summary.authors} rowKey={(a) => a.key} maxHeight={400} initialSort={{ key: "lines", dir: "desc" }} empty="No surviving lines match these filters." columns={[
           { key: "author", header: "Author", render: (a) => a.author, sortValue: (a) => a.author },
           { key: "lines", header: "Lines", align: "right", render: (a) => full(a.lines), sortValue: (a) => a.lines },
           { key: "share", header: "Share", align: "right", render: (a) => share(a.share), sortValue: (a) => a.share },
@@ -426,23 +466,32 @@ export function LineOwnershipCharts({ summary, repositories, loading }: {
             : <span className="text-ink-muted">Unmatched Git identity</span>, sortValue: (a) => a.login ?? "" },
           { key: "aliases", header: "Names / emails", render: (a) => <span className="whitespace-normal break-all text-ink-secondary">{[...a.names, ...a.emails].join(" · ")}</span> },
         ]} />}>
-        <RankedBars data={topAuthors.map((a) => ({ name: a.author, value: a.share * 100 }))} height={360}
+        <RankedBars data={ownersBy === "people" ? topAuthors.map((a) => ({ name: a.author, value: a.share * 100 })) : reposBySize.slice(0, 12).map((r) => ({ name: r.name, value: r.share * 100 }))} height={360}
           domain={[0, 100]} showAxis labelWidth={160} truncateLabels valueLabel="of surviving lines" valueFormatter={percent} />
       </ChartCard>
-      <ChartCard title="Repository concentration" loading={loading}
-        subtitle="Highest top-owner shares · all repositories are available in the table"
-        table={<DataTable rows={repoRows} rowKey={(r) => r.id} maxHeight={400} initialSort={{ key: "share", dir: "desc" }} columns={[
+      <ChartCard title={concentrationBy === "repos" ? "Repository concentration" : "Personal concentration"} loading={loading}
+        actions={<BySwitch label="Concentration per" value={concentrationBy} onChange={setConcentrationBy} />}
+        subtitle={concentrationBy === "repos"
+          ? "Highest top-owner shares · all repositories are available in the table"
+          : `${topPeople.length < peopleRows.length ? `The ${topPeople.length} largest owners` : "Every owner"} · share of their lines in one repository`}
+        table={concentrationBy === "people" ? <DataTable rows={peopleRows} rowKey={(r) => r.key} maxHeight={400} initialSort={{ key: "share", dir: "desc" }} empty="No surviving lines match these filters." columns={[
+          { key: "author", header: "Author", render: (r) => r.name, sortValue: (r) => r.name },
+          { key: "repo", header: "Top repository", render: (r) => r.topRepo, sortValue: (r) => r.topRepo },
+          { key: "share", header: "Top-repository share", align: "right", render: (r) => share(r.topShare), sortValue: (r) => r.topShare },
+          { key: "lines", header: "Surviving lines", align: "right", render: (r) => full(r.lines), sortValue: (r) => r.lines },
+          { key: "repos", header: "Repositories", align: "right", render: (r) => full(r.repos), sortValue: (r) => r.repos },
+        ]} /> : <DataTable rows={repoRows} rowKey={(r) => r.id} maxHeight={400} initialSort={{ key: "share", dir: "desc" }} columns={[
           { key: "repo", header: "Repository", render: (r) => r.name, sortValue: (r) => r.name },
           { key: "owner", header: "Top owner", render: (r) => r.topAuthor },
           { key: "share", header: "Top-owner share", align: "right", render: (r) => r.totalLines ? share(r.topShare) : "—", sortValue: (r) => r.topShare },
           { key: "lines", header: "Surviving lines", align: "right", render: (r) => full(r.totalLines), sortValue: (r) => r.totalLines },
           { key: "people", header: "People", align: "right", render: (r) => full(r.authors.length), sortValue: (r) => r.authors.length },
         ]} />}>
-        <RankedBars data={topRepos.map((r) => ({ name: r.name, value: r.topShare * 100 }))} height={360}
-          domain={[0, 100]} showAxis labelWidth={160} truncateLabels valueLabel="credited to the top owner" valueFormatter={percent} />
+        <RankedBars data={(concentrationBy === "repos" ? topRepos : topPeople).map((r) => ({ name: r.name, value: r.topShare * 100 }))} height={360}
+          domain={[0, 100]} showAxis labelWidth={160} truncateLabels valueLabel={concentrationBy === "repos" ? "credited to the top owner" : "of their lines in one repository"} valueFormatter={percent} />
       </ChartCard>
     </div>
-    <p className="text-[12px] text-ink-muted">Co-authors each receive full credit, so author shares can add up to more than 100%. Repository concentration shows one person’s share of that repository’s surviving lines.</p>
+    <p className="text-[12px] text-ink-muted">Co-authors each receive full credit, so author shares can add up to more than 100%. Repository concentration shows one person’s share of that repository’s surviving lines; personal concentration shows one repository’s share of that person’s.</p>
     <ChartCard title="People × repositories" loading={loading}
       subtitle={`${full(matrix.people.length)} of ${full(summary.authors.length)} identities · ${full(matrix.repos.length)} of ${full(repoRows.filter((r) => r.totalLines > 0).length)} repositories with lines · ${measure === "share" ? "colour shows share within each repository" : "colour shows credited lines"}`}
       titleAfter={<div className="flex flex-wrap gap-2">

@@ -24,6 +24,7 @@ import {
   commitDailyByRepo,
   commitDailyTotals,
   commitDailyRepoBreakdown,
+  commitsByPerson,
   contributorRepoBreakdown,
   contributorRepoIds,
   contributorWeekBounds,
@@ -31,9 +32,12 @@ import {
   contributorRepoWeeklyAll,
   contributorWeeklyTotals,
   listContributorMeta,
+  prCommitsByPerson,
+  repoLabel,
+  repoWeekBounds,
   weeklyByRepo,
-  type ContributorWeekRow,
   type LoginRepoWeekRow,
+  type WeekPoint,
 } from "../lib/db/queries";
 import { buildStacks } from "../lib/agg/stacks";
 import type { EntityRef } from "../lib/viz/entityColors";
@@ -66,6 +70,7 @@ import {
   weekSpan,
   weekStart,
 } from "../lib/agg/weeks";
+import { BySwitch, RepoMark, useBy, type By } from "../components/BySwitch";
 import { CommitBackfillNotice } from "../components/CommitBackfillNotice";
 import { PrOnlyNote, PrOnlyToggle } from "../components/PrOnlyFilter";
 import { PageShell } from "../components/PageShell";
@@ -90,6 +95,7 @@ import {
   Segmented,
   Slider,
   SeriesLimitSlider,
+  Spinner,
   WhenVisible,
   parseSeriesLimit,
   compact,
@@ -158,15 +164,26 @@ const Y_AXES: Array<{ value: "full" | "fit"; label: string }> = [
   { value: "fit", label: "Fit to data" },
 ];
 
-const CARD_SPLITS: Array<{ value: "none" | "repository"; label: string }> = [
-  { value: "none", label: "Total" },
-  { value: "repository", label: "By repository" },
-];
+/**
+ * How each card is split, by what the cards are: a person's by repository, a
+ * repository's by person. One stored choice, so switching sides keeps the split.
+ */
+type CardSplit = "none" | "split";
+const CARD_SPLITS: Record<By, Array<{ value: CardSplit; label: string }>> = {
+  people: [
+    { value: "none", label: "Total" },
+    { value: "split", label: "By repository" },
+  ],
+  repos: [
+    { value: "none", label: "Total" },
+    { value: "split", label: "By person" },
+  ],
+};
 
 const DAY_MS = DAY_SECONDS * 1000;
 
-/** Shared, so a contributor with no cached repositories gets the same list each render. */
-const NO_REPO_IDS: number[] = [];
+/** Shared, so a card with nothing on its other side gets the same list each render. */
+const NONE: Array<number | string> = [];
 
 /**
  * The controls an expanded card shows, handed down out of band.
@@ -188,7 +205,7 @@ function persist<T>(key: string, value: T, set: (v: T) => void) {
 }
 
 /**
- * The series and rows one contributor card draws: its repository split when that
+ * The series and rows one card draws: its split by repository or person when that
  * is on, otherwise a single series, put through the same roll-up and running
  * total as the org chart so the cards and the headline never describe time
  * differently.
@@ -229,8 +246,12 @@ function wholeBounds({ floor, ceiling }: { floor: number; ceiling: number }) {
   return { floor: low, ceiling: high };
 }
 
-interface ContributorCard {
-  login: string;
+/** One person or one repository, whichever the cards are showing. */
+interface CardItem {
+  /** Lowercased login, or the repository id as text. */
+  id: string;
+  kind: By;
+  name: string;
   avatar: string | null;
   url: string | null;
   commits: number;
@@ -240,6 +261,32 @@ interface ContributorCard {
   net: number;
 }
 
+/** What a card's rows are keyed and coloured by. */
+const entityOf = (kind: By, id: string): EntityRef => ({ kind: kind === "people" ? "person" : "repo", key: id });
+
+/** card id -> its name, and bucket -> row. */
+type CardRows = Map<string, { name: string; rows: Map<number, WeekPoint> }>;
+
+function indexRows<T extends WeekPoint>(
+  rows: readonly T[] | undefined,
+  idOf: (row: T) => string,
+  nameOf: (row: T) => string,
+): CardRows {
+  const out: CardRows = new Map();
+  for (const row of rows ?? []) {
+    const id = idOf(row);
+    let card = out.get(id);
+    if (!card) {
+      card = { name: nameOf(row), rows: new Map() };
+      out.set(id, card);
+    }
+    card.rows.set(row.week, row);
+  }
+  return out;
+}
+
+const shortRepo = (fullName: string) => fullName.split("/").pop() ?? fullName;
+
 export function Contributors() {
   const scope = useScope();
   const period = useApp((s) => s.period);
@@ -248,7 +295,12 @@ export function Contributors() {
   const setMetric = useApp((s) => s.setMetric);
   const setPeriod = useApp((s) => s.setPeriod);
   const setSelectedRepos = useApp((s) => s.setSelectedRepos);
+  const setSelectedLogins = useApp((s) => s.setSelectedLogins);
   const repos = useApp((s) => s.repos);
+  const multipleOrgs = useApp((s) => s.orgs.length > 1);
+  /** Whether the cards and the table under them are one per person or per repository. */
+  const [by, setBy] = useBy("contributors", "people");
+  const byRepos = by === "repos";
   const [limit, setLimit] = useState(24);
   /** How the org-wide chart is split. */
   const [breakdown, setBreakdown] = useState<Breakdown>("none");
@@ -352,20 +404,20 @@ export function Contributors() {
     setBucket(value);
   }, []);
 
-  /** How every contributor card is split. One control for all of them. */
-  const [cardSplit, setCardSplit] = useState<"none" | "repository">(
-    () => (localStorage.getItem("github-monitor.cardSplit") as "none" | "repository") || "none",
+  /** How every card is split. One control for all of them; stored as "repository" from when cards were only people. */
+  const [cardSplit, setCardSplit] = useState<CardSplit>(
+    () => (localStorage.getItem("github-monitor.cardSplit") === "repository" ? "split" : "none"),
   );
-  const setSplit = (mode: "none" | "repository") => {
-    localStorage.setItem("github-monitor.cardSplit", mode);
+  const setSplit = (mode: CardSplit) => {
+    localStorage.setItem("github-monitor.cardSplit", mode === "split" ? "repository" : "none");
     setCardSplit(mode);
   };
 
   /**
    * Whether the cards share one y scale. On by default: self-scaled small
-   * multiples make a contributor with 20 commits draw the same picture as one
+   * multiples make a card with 20 commits draw the same picture as one
    * with 2,000. Off is still worth having — a shared ceiling flattens the long
-   * tail, and reading the shape of one quiet contributor's year is a fair thing
+   * tail, and reading the shape of one quiet card's year is a fair thing
    * to want.
    */
   const [sharedScale, setSharedScale] = useState(
@@ -373,7 +425,7 @@ export function Contributors() {
   );
 
   /**
-   * Whether every card shows its repository breakdown. One control rather than one
+   * Whether every card shows its breakdown as numbers. One control rather than one
    * per card: comparing where two people's commits went meant opening each of them
    * in turn, and the answer was never on screen at the same time.
    *
@@ -428,19 +480,25 @@ export function Contributors() {
   });
 
   /**
-   * Each contributor's whole span, for the card action that jumps the period to it.
+   * Each card's whole span, for the action that jumps the period to it.
    * Unbounded by the period on screen, which is the point of it.
    */
-  const extents = useScopedQuery(
+  const personExtents = useScopedQuery(
     "contrib-extents",
     scope,
     (db) => contributorWeekBounds(db, scope.repoIds),
-    { staleTime: 5 * 60_000 },
+    { enabled: !byRepos, staleTime: 5 * 60_000 },
+  );
+  const repoExtents = useScopedQuery(
+    "contrib-repo-extents",
+    scope,
+    (db) => repoWeekBounds(db, scope.repoIds),
+    { enabled: byRepos, staleTime: 5 * 60_000 },
   );
 
   /**
-   * Which repositories each contributor has touched, for the card action that
-   * selects them. Unscoped by design — see `contributorRepoIds`.
+   * Who has touched which repository, for the card action that selects the other
+   * side. Unscoped by design — see `contributorRepoIds`.
    */
   const contributorRepos = useScopedQuery(
     "contrib-repo-ids",
@@ -449,27 +507,38 @@ export function Contributors() {
     { staleTime: 5 * 60_000 },
   );
 
-  const reposByLogin = useMemo(() => {
-    const out = new Map<string, number[]>();
+  /** card id -> the repositories of a person, or the people of a repository. */
+  const relatedById = useMemo(() => {
+    const out = new Map<string, Array<number | string>>();
     for (const row of contributorRepos.data ?? []) {
-      const key = row.login.toLowerCase();
-      const list = out.get(key);
-      if (list) list.push(Number(row.repo_id));
-      else out.set(key, [Number(row.repo_id)]);
+      const id = byRepos ? String(row.repo_id) : row.login.toLowerCase();
+      const other = byRepos ? row.login : Number(row.repo_id);
+      const list = out.get(id);
+      if (list) list.push(other);
+      else out.set(id, [other]);
     }
     return out;
-  }, [contributorRepos.data]);
+  }, [contributorRepos.data, byRepos]);
 
-  const spanByLogin = useMemo(() => {
+  const spanById = useMemo(() => {
     const out = new Map<string, { from: number; to: number }>();
-    for (const row of extents.data ?? []) {
+    const rows = byRepos
+      ? (repoExtents.data ?? []).map((r) => ({ ...r, id: String(r.repo_id) }))
+      : (personExtents.data ?? []).map((r) => ({ ...r, id: r.login.toLowerCase() }));
+    for (const row of rows) {
       const span = weekSpan({ firstWeek: Number(row.first_week), lastWeek: Number(row.last_week) });
-      if (span) out.set(row.login.toLowerCase(), span);
+      if (span) out.set(row.id, span);
     }
     return out;
-  }, [extents.data]);
+  }, [byRepos, repoExtents.data, personExtents.data]);
 
-  // One query for every card's repository split, fetched only when it is on.
+  const selectRelated = useCallback(
+    (kind: By, related: Array<number | string>) =>
+      kind === "people" ? void setSelectedRepos(related as number[]) : setSelectedLogins(related as string[]),
+    [setSelectedRepos, setSelectedLogins],
+  );
+
+  // One query for every card's split, whichever side the cards are, fetched only when it is on.
   const cardRepoWeekly = useScopedQuery(
     "contrib-card-repo-weekly",
     scope,
@@ -481,17 +550,18 @@ export function Contributors() {
         queryRange.toWeek,
         scope.logins,
       ),
-    { enabled: scope.ready && cardSplit === "repository", useDataRange: true },
+    { enabled: scope.ready && cardSplit === "split", useDataRange: true },
   );
 
-  // Only fetched when the repository breakdown is on — it is a bigger result than
-  // the plain totals and most views never need it.
+  // Only fetched when the headline is split by repository or the cards are
+  // repositories — it is a bigger result than the plain totals.
+  const needsRepos = breakdown === "repository" || byRepos;
   const byRepoWeekly = useScopedQuery(
     "contrib-by-repo-weekly",
     scope,
     (db) =>
       weeklyByRepo(db, scope.repoIds, queryRange.fromWeek, queryRange.toWeek, scope.logins),
-    { enabled: scope.ready && breakdown === "repository", useDataRange: true },
+    { enabled: scope.ready && needsRepos, useDataRange: true },
   );
 
   /**
@@ -518,13 +588,13 @@ export function Contributors() {
     "contrib-daily-by-repo",
     scope,
     (db) => commitDailyByRepo(db, scope.repoIds, fromDay, toDay, scope.logins, prOnly),
-    { enabled: scope.ready && daily && breakdown === "repository", key: String(prOnly), useDataRange: true },
+    { enabled: scope.ready && daily && needsRepos, key: String(prOnly), useDataRange: true },
   );
   const dailyCardRepo = useScopedQuery(
     "contrib-daily-card-repo",
     scope,
     (db) => commitDailyByLoginRepo(db, scope.repoIds, fromDay, toDay, scope.logins, prOnly),
-    { enabled: scope.ready && daily && cardSplit === "repository", key: String(prOnly), useDataRange: true },
+    { enabled: scope.ready && daily && cardSplit === "split", key: String(prOnly), useDataRange: true },
   );
 
   const selectedRepoCount = scope.repoIds.length;
@@ -601,7 +671,7 @@ export function Contributors() {
         weeks: fullAxis,
         weekOf: (r) => r.week,
         keyOf: (r) => String(r.repo_id),
-        labelOf: (r) => r.full_name.split("/").pop() ?? r.full_name,
+        labelOf: (r) => shortRepo(r.full_name),
         valueOf: (r) => metricValue(r, metric),
         entity: "repo",
         rankWithin,
@@ -715,61 +785,56 @@ export function Contributors() {
   }, [daily, cardsZoomed, visibleAxis, axisWeeks]);
 
   /**
-   * login -> week -> row. Built from the query result alone so that brushing does
-   * not redo it; only the windowed slice below re-runs on a drag.
+   * The rows behind each card, weekly and daily. Built from the query results
+   * alone so that brushing does not redo it; only the windowed sums below re-run
+   * on a drag.
    */
-  const byLogin = useMemo(() => {
-    const out = new Map<string, Map<number, ContributorWeekRow>>();
-    for (const row of perLogin.data ?? []) {
-      let m = out.get(row.login);
-      if (!m) {
-        m = new Map();
-        out.set(row.login, m);
-      }
-      m.set(row.week, row);
-    }
-    return out;
-  }, [perLogin.data]);
+  const weeklyCards = useMemo(
+    () =>
+      byRepos
+        ? indexRows(byRepoWeekly.data, (r) => String(r.repo_id), (r) => r.full_name)
+        : indexRows(perLogin.data, (r) => r.login.toLowerCase(), (r) => r.login),
+    [byRepos, byRepoWeekly.data, perLogin.data],
+  );
+  const dailyCards = useMemo(
+    () =>
+      byRepos
+        ? indexRows(dailyByRepo.data, (r) => String(r.repo_id), (r) => r.full_name)
+        : indexRows(dailyByLogin.data, (r) => r.login.toLowerCase(), (r) => r.login),
+    [byRepos, dailyByRepo.data, dailyByLogin.data],
+  );
 
-  /** lowercased login -> day -> row, for the cards' daily charts. */
-  const dailyByLoginMap = useMemo(() => {
-    const out = new Map<string, Map<number, ContributorWeekRow>>();
-    for (const row of dailyByLogin.data ?? []) {
-      const key = row.login.toLowerCase();
-      let m = out.get(key);
-      if (!m) {
-        m = new Map();
-        out.set(key, m);
-      }
-      m.set(row.week, row);
-    }
-    return out;
-  }, [dailyByLogin.data]);
+  /** The buckets card totals and the headline total are summed over. In x-axis-only mode, all of them. */
+  const totalBuckets = xAxisWindow ? (prOnly ? fullAxis : fullAxisWeeks) : prOnly ? visibleAxis : visibleWeeks;
 
   const cards = useMemo(() => {
     const metaByLogin = new Map(meta.data?.map((m) => [m.login.toLowerCase(), m]) ?? []);
-    const out: ContributorCard[] = [];
-    const totalWeeks = xAxisWindow ? (prOnly ? fullAxis : fullAxisWeeks) : (prOnly ? visibleAxis : visibleWeeks);
+    const repoById = new Map(repos.map((r) => [String(r.id), r]));
+    const out: CardItem[] = [];
 
-    for (const [login, weeksByNumber] of (prOnly ? dailyByLoginMap : byLogin)) {
+    for (const [id, { name, rows }] of prOnly ? dailyCards : weeklyCards) {
       let commits = 0;
       let additions = 0;
       let deletions = 0;
 
       // Totals are summed over the visible window too, so the figures on a card
       // always describe the chart beside them — which is what makes brushing
-      // useful rather than confusing. In x-axis-only mode, totals stay all-time.
-      for (const week of totalWeeks) {
-        const row = weeksByNumber.get(week);
+      // useful rather than confusing.
+      for (const week of totalBuckets) {
+        const row = rows.get(week);
         commits += Number(row?.commits ?? 0);
         additions += Number(row?.additions ?? 0);
         deletions += Number(row?.deletions ?? 0);
       }
 
+      const repo = byRepos ? repoById.get(id) : undefined;
+      const person = byRepos ? undefined : metaByLogin.get(id);
       out.push({
-        login,
-        avatar: metaByLogin.get(login.toLowerCase())?.avatar_url ?? null,
-        url: metaByLogin.get(login.toLowerCase())?.html_url ?? null,
+        id,
+        kind: by,
+        name: byRepos ? (repo ? repoLabel(repo, multipleOrgs) : shortRepo(name)) : name,
+        avatar: person?.avatar_url ?? null,
+        url: (byRepos ? repo?.html_url : person?.html_url) ?? null,
         commits,
         additions,
         deletions,
@@ -779,10 +844,14 @@ export function Contributors() {
 
     /* Rank by the selected contribution type, as the repo-level page does, so the
        order changes with the window — which is the point. Cards are dropped only
-       when the metric is actually nothing: net is signed, and a contributor who
-       removed more than they added is not an absence. */
+       when the metric is actually nothing: net is signed, and a card that removed
+       more than it added is not an absence. */
     return out.filter((c) => c[metric] !== 0).sort((a, b) => b[metric] - a[metric]);
-  }, [byLogin, meta.data, visibleWeeks, fullAxisWeeks, fullAxis, xAxisWindow, metric, dailyByLoginMap, visibleAxis, prOnly]);
+  }, [by, byRepos, dailyCards, weeklyCards, meta.data, repos, multipleOrgs, totalBuckets, metric, prOnly]);
+
+  /** Nothing has arrived yet for the side just chosen, as opposed to there being nothing. */
+  const cardSource = byRepos ? (prOnly ? dailyByRepo : byRepoWeekly) : prOnly ? dailyByLogin : perLogin;
+  const cardsPending = cardSource.data == null && cardSource.isFetching;
 
   /**
    * Keep the legend selection to series that still exist.
@@ -871,38 +940,40 @@ export function Contributors() {
   const shownCards = useMemo(() => cards.slice(0, limit), [cards, limit]);
 
   /**
-   * login -> stacked-by-repository series for the cards on the page, keyed
-   * lowercase to match the merged identities. Contributors past the "Show more"
-   * limit are skipped: on a large organisation that is hundreds of people whose
-   * stacks would be built and never drawn.
+   * card id -> its stacked series, by repository for a person and by person for a
+   * repository. Cards past the "Show more" limit are skipped: on a large
+   * organisation that is hundreds of stacks that would be built and never drawn.
    */
   const cardStacks = useMemo(() => {
-    if (cardSplit !== "repository") return null;
-    const wanted = new Set(shownCards.map((c) => c.login.toLowerCase()));
-    const rowsByLogin = new Map<string, LoginRepoWeekRow[]>();
+    if (cardSplit !== "split") return null;
+    const wanted = new Set(shownCards.map((c) => c.id));
+    const personOf = (r: LoginRepoWeekRow) => r.login.toLowerCase();
+    const repoOf = (r: LoginRepoWeekRow) => String(r.repo_id);
+    const [cardOf, seriesOf] = byRepos ? [repoOf, personOf] : [personOf, repoOf];
+    const rowsById = new Map<string, LoginRepoWeekRow[]>();
     for (const row of (daily ? dailyCardRepo.data : cardRepoWeekly.data) ?? []) {
-      const key = row.login.toLowerCase();
-      if (!wanted.has(key)) continue;
-      const list = rowsByLogin.get(key);
+      const id = cardOf(row);
+      if (!wanted.has(id)) continue;
+      const list = rowsById.get(id);
       if (list) list.push(row);
-      else rowsByLogin.set(key, [row]);
+      else rowsById.set(id, [row]);
     }
     const out = new Map<string, ReturnType<typeof buildStacks>>();
     // Only a running total draws what came before the buckets on screen.
     const rankWithin = drawnSpan(
       cumulative ? cardBuckets.all : cardBuckets.buckets, cardAxisWindow, granularity, reading,
     );
-    for (const [login, rows] of rowsByLogin) {
+    for (const [id, rows] of rowsById) {
       out.set(
-        login,
+        id,
         buildStacks({
           rows,
           weeks: cardBuckets.buckets,
           weekOf: (r) => r.week,
-          keyOf: (r) => String(r.repo_id),
-          labelOf: (r) => r.full_name.split("/").pop() ?? r.full_name,
+          keyOf: seriesOf,
+          labelOf: (r) => (byRepos ? r.login : shortRepo(r.full_name)),
           valueOf: (r) => metricValue(r, metric),
-          entity: "repo",
+          entity: byRepos ? "person" : "repo",
           rankWithin,
           rankBy: signedMetric ? Math.abs : undefined,
           maxSeries,
@@ -911,7 +982,7 @@ export function Contributors() {
       );
     }
     return out;
-  }, [cardSplit, shownCards, daily, cardRepoWeekly.data, dailyCardRepo.data, cardBuckets, cardAxisWindow, granularity, reading, metric, signedMetric, maxSeries, cumulative]);
+  }, [cardSplit, byRepos, shownCards, daily, cardRepoWeekly.data, dailyCardRepo.data, cardBuckets, cardAxisWindow, granularity, reading, metric, signedMetric, maxSeries, cumulative]);
 
   /**
    * Every visible card's chart, plus the bounds that fit all of them.
@@ -927,7 +998,7 @@ export function Contributors() {
   const cardCharts = useMemo(() => {
     const { buckets, cut, all } = cardBuckets;
     const charts = shownCards.map((c) => {
-      const stack = cardStacks?.get(c.login.toLowerCase());
+      const stack = cardStacks?.get(c.id);
       if (stack) {
         return buildCardChart(
           stack.series.map((sr) => ({ key: sr.key, label: sr.label, slot: sr.slot, entity: sr.entity })),
@@ -939,7 +1010,7 @@ export function Contributors() {
           cardAxisWindow,
         );
       }
-      const rows = daily ? dailyByLoginMap.get(c.login.toLowerCase()) : byLogin.get(c.login);
+      const rows = (daily ? dailyCards : weeklyCards).get(c.id)?.rows;
       let before = 0;
       if (cumulative && cut != null) {
         for (const w of all) {
@@ -948,8 +1019,8 @@ export function Contributors() {
         }
       }
       return buildCardChart(
-        // In the person's own colour, so a card matches their band in the chart above.
-        [{ key: "value", label: metric, slot: 0, entity: { kind: "person", key: c.login } }],
+        // In its own colour, so a card matches its band in the chart above.
+        [{ key: "value", label: metric, slot: 0, entity: entityOf(c.kind, c.id) }],
         buckets.map((week) => ({ week, value: metricValue(rows?.get(week), metric) })),
         { value: before },
         false,
@@ -960,10 +1031,10 @@ export function Contributors() {
     });
 
     return {
-      byLogin: new Map(shownCards.map((c, i) => [c.login, charts[i]])),
+      byId: new Map(shownCards.map((c, i) => [c.id, charts[i]])),
       ...wholeBounds(chartBounds(charts, drawStack !== "overlaid")),
     };
-  }, [shownCards, cardStacks, cardBuckets, daily, dailyByLoginMap, byLogin, metric, granularity, cumulative, reading, drawStack, cardAxisWindow]);
+  }, [shownCards, cardStacks, cardBuckets, daily, dailyCards, weeklyCards, metric, granularity, cumulative, reading, drawStack, cardAxisWindow]);
 
   /**
    * What the page shows, the headline chart first and then the cards from the top:
@@ -971,7 +1042,7 @@ export function Contributors() {
    */
   const colorRefs = useMemo(
     () =>
-      [...(orgStack?.series ?? []), ...[...cardCharts.byLogin.values()].flatMap((c) => c.series)].flatMap(
+      [...(orgStack?.series ?? []), ...[...cardCharts.byId.values()].flatMap((c) => c.series)].flatMap(
         (s) => s.entity ?? [],
       ),
     [orgStack, cardCharts],
@@ -1028,7 +1099,7 @@ export function Contributors() {
   );
 
   /**
-   * The controls a contributor card carries when it is opened full screen.
+   * The controls a card carries when it is opened full screen.
    *
    * The cards follow the page's timeline view, so this is the headline chart's
    * options with its breakdown swapped for the two that belong to the
@@ -1047,12 +1118,12 @@ export function Contributors() {
         />
         <LabeledControl label="Split by">
           <Segmented
-            ariaLabel="Split contributor charts"
+            ariaLabel="Split card charts"
             variant="bare"
             stretch
             value={cardSplit}
             onChange={setSplit}
-            options={CARD_SPLITS}
+            options={CARD_SPLITS[by]}
           />
         </LabeledControl>
         <LabeledControl label="Show">
@@ -1121,7 +1192,11 @@ export function Contributors() {
     const buckets = new Set(visibleAxis);
     return masterSeries.filter((row) => buckets.has(row.week) && row.value !== 0);
   }, [masterSeries, visibleAxis]);
-  const grandTotal = cards.reduce((a, c) => a + c[metric], 0);
+  /** From the totals rather than the cards, so it does not depend on which side they show. */
+  const grandTotal = useMemo(() => {
+    const byBucket = new Map(((prOnly ? dailyTotals.data : totals.data) ?? []).map((r) => [r.week, r]));
+    return totalBuckets.reduce((a, week) => a + metricValue(byBucket.get(week), metric), 0);
+  }, [prOnly, dailyTotals.data, totals.data, totalBuckets, metric]);
   /**
    * What the bars on screen add up to, when the total beside them covers all time.
    * Counted from the buckets drawn, so it follows the brush and a month that only
@@ -1386,82 +1461,89 @@ export function Contributors() {
           ) : null}
         </ChartCard>
 
-        {cards.length === 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <BySwitch label="Cards show" value={by} onChange={setBy} />
+            <p className="text-[12px] text-ink-secondary">
+              {xAxisWindow
+                ? cardsZoomed
+                  ? "Cards show all-time totals; charts zoomed to the brushed x-axis."
+                  : "Cards show all-time totals; x-axis filtered to the selected period."
+                : cardsZoomed
+                  ? daily && !prOnly
+                    ? `Cards chart the selected ${full(visibleAxis.length)} day${
+                        visibleAxis.length === 1 ? "" : "s"
+                      }; their totals and ranking cover the ${full(visibleWeeks.length)} week${
+                        visibleWeeks.length === 1 ? "" : "s"
+                      } those days fall in.`
+                    : prOnly
+                      ? `Cards cover the selected ${full(visibleAxis.length)} days; totals and ranking change with it.`
+                      : `Cards cover the selected window (${full(visibleWeeks.length)} week${
+                          visibleWeeks.length === 1 ? "" : "s"
+                        }), so totals and ranking change with it.`
+                  : "Cards cover the whole period."}
+              {cardSplit === "split" && (daily ? dailyCardRepo : cardRepoWeekly).isFetching
+                ? " Loading splits…"
+                : ""}
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Segmented
+              ariaLabel="Card y-axis scale"
+              value={sharedScale ? "shared" : "own"}
+              onChange={(v) =>
+                persist("github-monitor.cardScale", v, (mode) =>
+                  setSharedScale(mode === "shared"),
+                )
+              }
+              options={SCALES}
+            />
+            <Segmented
+              ariaLabel="Split card charts"
+              value={cardSplit}
+              onChange={setSplit}
+              options={CARD_SPLITS[by]}
+            />
+            <Button
+              variant={showNumbers ? "primary" : "default"}
+              onClick={() => setShowNumbers((v) => !v)}
+              title={`Show the ${byRepos ? "people" : "repository"} breakdown under every chart`}
+            >
+              {showNumbers ? "Hide numbers" : "Numbers"}
+            </Button>
+          </div>
+        </div>
+
+        {cardsPending ? (
+          <div className="flex h-40 items-center justify-center gap-2 text-[12px] text-ink-muted" role="status">
+            <Spinner /> Loading {byRepos ? "repositories" : "contributors"}…
+          </div>
+        ) : cards.length === 0 ? (
           <EmptyState
             title="No contributions in this period"
             body="Try a longer period, or widen the repository selection."
           />
         ) : (
           <>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-[12px] text-ink-secondary">
-                {xAxisWindow
-                  ? cardsZoomed
-                    ? "Cards show all-time totals; charts zoomed to the brushed x-axis."
-                    : "Cards show all-time totals; x-axis filtered to the selected period."
-                  : cardsZoomed
-                    ? daily && !prOnly
-                      ? `Cards chart the selected ${full(visibleAxis.length)} day${
-                          visibleAxis.length === 1 ? "" : "s"
-                        }; their totals and ranking cover the ${full(visibleWeeks.length)} week${
-                          visibleWeeks.length === 1 ? "" : "s"
-                        } those days fall in.`
-                      : prOnly
-                        ? `Cards cover the selected ${full(visibleAxis.length)} days; totals and ranking change with it.`
-                        : `Cards cover the selected window (${full(visibleWeeks.length)} week${
-                            visibleWeeks.length === 1 ? "" : "s"
-                          }), so totals and ranking change with it.`
-                    : "Cards cover the whole period."}
-                {cardSplit === "repository" && (daily ? dailyCardRepo : cardRepoWeekly).isFetching
-                  ? " Loading splits…"
-                  : ""}
-              </p>
-              <div className="flex items-center gap-1.5">
-                <Segmented
-                  ariaLabel="Card y-axis scale"
-                  value={sharedScale ? "shared" : "own"}
-                  onChange={(v) =>
-                    persist("github-monitor.cardScale", v, (mode) =>
-                      setSharedScale(mode === "shared"),
-                    )
-                  }
-                  options={SCALES}
-                />
-                <Segmented
-                  ariaLabel="Split contributor charts"
-                  value={cardSplit}
-                  onChange={setSplit}
-                  options={CARD_SPLITS}
-                />
-                <Button
-                  variant={showNumbers ? "primary" : "default"}
-                  onClick={() => setShowNumbers((v) => !v)}
-                  title="Show the repository breakdown under every chart"
-                >
-                  {showNumbers ? "Hide numbers" : "Numbers"}
-                </Button>
-              </div>
-            </div>
-
             <CardControlsContext.Provider value={cardControls}>
               <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
                 {shownCards.map((c, i) => (
-                  <ContributorCardView
-                    key={c.login}
+                  <CardView
+                    key={`${c.kind}:${c.id}`}
                     card={c}
                     rank={i + 1}
                     metric={metric}
-                    chart={cardCharts.byLogin.get(c.login)!}
+                    chart={cardCharts.byId.get(c.id)!}
                     yMax={sharedScale ? cardCharts.ceiling : undefined}
                     yMin={sharedScale ? cardCharts.floor : undefined}
                     repoCount={repos.length}
                     view={cardView}
                     showNumbers={showNumbers}
                     prOnly={prOnly}
-                    span={spanByLogin.get(c.login.toLowerCase()) ?? null}
-                    theirRepoIds={reposByLogin.get(c.login.toLowerCase()) ?? NO_REPO_IDS}
+                    span={spanById.get(c.id) ?? null}
+                    related={relatedById.get(c.id) ?? NONE}
                     onSetPeriod={setPeriod}
-                    onSelectRepos={setSelectedRepos}
+                    onSelectRelated={selectRelated}
                   />
                 ))}
               </div>
@@ -1470,7 +1552,7 @@ export function Contributors() {
             {cards.length > limit ? (
               <div className="flex items-center justify-center gap-3">
                 <span className="text-[12px] text-ink-secondary">
-                  Showing {full(limit)} of {full(cards.length)} contributors
+                  Showing {full(limit)} of {full(cards.length)} {byRepos ? "repositories" : "contributors"}
                 </span>
                 <Button onClick={() => setLimit((l) => l + 24)}>Show more</Button>
                 <Button variant="ghost" onClick={() => setLimit(cards.length)}>
@@ -1480,18 +1562,20 @@ export function Contributors() {
             ) : null}
 
             <Card>
-              <h2 className="mb-2 text-[15px] font-semibold text-ink">All contributors</h2>
+              <h2 className="mb-2 text-[15px] font-semibold text-ink">
+                {byRepos ? "All repositories" : "All contributors"}
+              </h2>
               <DataTable
                 rows={cards}
                 maxHeight={420}
-                rowKey={(r) => r.login}
+                rowKey={(r) => r.id}
                 initialSort={{ key: metric, dir: "desc" }}
                 columns={([
                   {
-                    key: "login",
-                    header: "Contributor",
-                    render: (r) => r.login,
-                    sortValue: (r) => r.login,
+                    key: "name",
+                    header: byRepos ? "Repository" : "Contributor",
+                    render: (r) => r.name,
+                    sortValue: (r) => r.name,
                   },
                   {
                     key: "commits",
@@ -1532,7 +1616,7 @@ export function Contributors() {
                     ),
                     sortValue: (r) => r.net,
                   },
-                ] satisfies Column<ContributorCard>[])}
+                ] satisfies Column<CardItem>[])}
               />
             </Card>
           </>
@@ -1548,7 +1632,7 @@ export function Contributors() {
  * changed: with two dozen cards on screen — or all of them — re-rendering each
  * one whenever the page did was most of what the page spent its time on.
  */
-const ContributorCardView = memo(function ContributorCardView({
+const CardView = memo(function CardView({
   card,
   rank,
   metric,
@@ -1560,11 +1644,11 @@ const ContributorCardView = memo(function ContributorCardView({
   showNumbers,
   prOnly,
   span,
-  theirRepoIds,
+  related,
   onSetPeriod,
-  onSelectRepos,
+  onSelectRelated,
 }: {
-  card: ContributorCard;
+  card: CardItem;
   rank: number;
   metric: ContributionMetric;
   /** Prepared by the page, which needs every card's rows to size a shared scale. */
@@ -1593,12 +1677,12 @@ const ContributorCardView = memo(function ContributorCardView({
   showNumbers: boolean;
   /** Count only commits a PR introduced, as the card's chart and totals do. */
   prOnly: boolean;
-  /** The period covering this person's whole history, or null if they have none. */
+  /** The period covering this card's whole history, or null if it has none. */
   span: { from: number; to: number } | null;
-  /** Every repository they have commits in, across the cache rather than the selection. */
-  theirRepoIds: number[];
+  /** A person's repositories or a repository's people, across the cache rather than the selection. */
+  related: Array<number | string>;
   onSetPeriod: (period: "custom", custom: { from: number; to: number }) => void;
-  onSelectRepos: (ids: number[]) => Promise<void> | void;
+  onSelectRelated: (kind: By, related: Array<number | string>) => void;
 }) {
   const scope = useScope();
   const [expanded, setExpanded] = useState(false);
@@ -1607,30 +1691,28 @@ const ContributorCardView = memo(function ContributorCardView({
    * The weekly stats know nothing of PRs, so PR-only reads the daily log over
    * the same weeks: from the first one's Sunday to the last one's Saturday.
    */
+  const isRepo = card.kind === "repos";
   const breakdown = useScopedQuery(
-    `contrib-repos-${card.login}`,
+    `contrib-numbers-${card.kind}-${card.id}`,
     scope,
-    (db) =>
-      prOnly
-        ? commitDailyRepoBreakdown(
-            db,
-            card.login,
-            scope.repoIds,
-            scope.dataRange.fromWeek,
-            scope.dataRange.toWeek + WEEK_SECONDS - DAY_SECONDS,
-          )
-        : contributorRepoBreakdown(
-            db,
-            card.login,
-            scope.repoIds,
-            scope.dataRange.fromWeek,
-            scope.dataRange.toWeek,
-          ),
+    async (db): Promise<Array<{ name: string; commits: number; additions: number; deletions: number }>> => {
+      const { fromWeek, toWeek } = scope.dataRange;
+      if (isRepo) {
+        const people = await (prOnly ? prCommitsByPerson : commitsByPerson)(
+          db, [Number(card.id)], fromWeek, toWeek, scope.logins,
+        );
+        return people.map((r) => ({ ...r, name: r.login }));
+      }
+      const theirs = prOnly
+        ? await commitDailyRepoBreakdown(db, card.id, scope.repoIds, fromWeek, toWeek + WEEK_SECONDS - DAY_SECONDS)
+        : await contributorRepoBreakdown(db, card.id, scope.repoIds, fromWeek, toWeek);
+      return theirs.map((r) => ({ ...r, name: r.full_name }));
+    },
     { enabled: scope.ready && showNumbers, key: String(prOnly), useDataRange: true },
   );
 
   const menu = (
-    <MenuButton label={`Options for ${card.login}`} width={268}>
+    <MenuButton label={`Options for ${card.name}`} width={268}>
       {(close) => (
         <div className="py-1">
           <DropdownRow
@@ -1641,27 +1723,29 @@ const ContributorCardView = memo(function ContributorCardView({
               close();
             }}
           >
-            <span className="block truncate">Set period to all their commits</span>
+            <span className="block truncate">Set period to all {isRepo ? "its" : "their"} commits</span>
             <span className="block truncate text-[11px] text-ink-muted">
               {span ? `${formatDate(span.from)} – ${formatDate(span.to)}` : "No commits cached"}
             </span>
           </DropdownRow>
 
           <DropdownRow
-            disabled={theirRepoIds.length === 0}
+            disabled={related.length === 0}
             onClick={() => {
-              if (theirRepoIds.length === 0) return;
-              void onSelectRepos(theirRepoIds);
+              if (related.length === 0) return;
+              onSelectRelated(card.kind, related);
               close();
             }}
           >
-            <span className="block truncate">Select all their repositories</span>
+            <span className="block truncate">
+              {isRepo ? "Select everyone who committed to it" : "Select all their repositories"}
+            </span>
             <span className="block truncate text-[11px] text-ink-muted">
-              {theirRepoIds.length > 0
-                ? `${full(theirRepoIds.length)} ${
-                    theirRepoIds.length === 1 ? "repository" : "repositories"
-                  } with their commits`
-                : "No repositories cached"}
+              {related.length === 0
+                ? `No ${isRepo ? "contributors" : "repositories"} cached`
+                : isRepo
+                  ? `${full(related.length)} ${related.length === 1 ? "contributor" : "contributors"}`
+                  : `${full(related.length)} ${related.length === 1 ? "repository" : "repositories"} with their commits`}
             </span>
           </DropdownRow>
         </div>
@@ -1712,7 +1796,11 @@ const ContributorCardView = memo(function ContributorCardView({
   return (
     <Card>
       <div className="mb-2 flex items-start gap-2.5">
-        {card.avatar ? (
+        {isRepo ? (
+          <span className="mt-0.5">
+            <RepoMark size={32} />
+          </span>
+        ) : card.avatar ? (
           <img
             src={card.avatar}
             alt=""
@@ -1733,7 +1821,7 @@ const ContributorCardView = memo(function ContributorCardView({
               rel="noreferrer"
               className="truncate text-[13px] font-semibold text-accent hover:underline"
             >
-              {card.login}
+              {card.name}
             </a>
             <span className="shrink-0 rounded border border-hairline-strong px-1 text-[10px] tabular text-ink-muted">
               #{rank}
@@ -1747,7 +1835,7 @@ const ContributorCardView = memo(function ContributorCardView({
           </div>
         </div>
 
-        <ExpandButton onClick={() => setExpanded(true)} label={`Expand ${card.login}`} />
+        <ExpandButton onClick={() => setExpanded(true)} label={`Expand ${card.name}`} />
 
         {menu}
       </div>
@@ -1758,7 +1846,7 @@ const ContributorCardView = memo(function ContributorCardView({
 
       {expanded ? (
         <Modal
-          title={card.login}
+          title={card.name}
           subtitle={`#${rank} · ${full(card.commits)} commits, ${full(card.additions)} added and ${full(card.deletions)} deleted`}
           titleAfter={
             <>
@@ -1777,13 +1865,13 @@ const ContributorCardView = memo(function ContributorCardView({
           <DataTable
             rows={breakdown.data ?? []}
             maxHeight={180}
-            empty={breakdown.isFetching ? "Loading…" : "No commits in the selected repositories"}
-            rowKey={(r) => r.full_name}
+            empty={breakdown.isFetching ? "Loading…" : "No commits in this selection"}
+            rowKey={(r) => r.name}
             columns={[
               {
-                key: "repo",
-                header: `Repository (of ${full(repoCount)})`,
-                render: (r) => r.full_name,
+                key: "name",
+                header: isRepo ? "Contributor" : `Repository (of ${full(repoCount)})`,
+                render: (r) => r.name,
               },
               {
                 key: "commits",
