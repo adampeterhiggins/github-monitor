@@ -545,8 +545,10 @@ Sync** offers:
   downloaded for repositories changed since that endpoint last succeeded. An
   archived repository is read-only, so once an endpoint has finished for it that
   endpoint is skipped. A repository archived since its last sync gets one final
-  refresh, and unfinished or outdated data is still completed. Tick **Include
-  archived repositories** (off by default) to refresh them like any other.
+  refresh, except for data only a push can change (commit statistics, commits,
+  branches, dependencies and line ownership), and unfinished or outdated data is
+  still completed. Tick **Include archived repositories** (off by default) to
+  refresh them like any other.
 - **Full re-sync** — explicitly ignores every checkpoint and re-fetches everything.
   This is mainly for recovery and for changed token permissions.
 
