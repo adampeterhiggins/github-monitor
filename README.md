@@ -115,7 +115,7 @@ and the app says so rather than rendering blank charts.
 | Actions usage | `actions/runs` | Wall-clock elapsed, not billable minutes |
 | Actions performance | `actions/runs` | p50/p90/p99 duration, failure rates |
 | Ownership | `contributor_weeks` | Bus factor, concentration over time, people × repositories matrix — no GitHub equivalent |
-| Line ownership | Synced `git blame` snapshots | Org-wide surviving lines, co-author credit and identity merging; incremental Git-backed sync |
+| Line ownership | Synced `git blame` snapshots | Org-wide surviving lines, history per person and repository, co-author credit and identity merging; incremental Git-backed sync |
 | People | `contributor_weeks` + PRs | One person across the org, not across all of GitHub, or one repository and the people in it |
 | Roster | `contributor_weeks` | Arrivals, last-seen, and repositories left cold |
 | Scorecard | several | One ranked table joining concentration, health, alerts, open PRs, lead time, views |
@@ -144,6 +144,16 @@ no new blame work. Git transfers and blame run independently of the API sync que
 
 The **Line ownership** page shows surviving-line credit across the selected
 repositories, with Person/Email/Name grouping, the shared contributor selector and CSV/JSON export.
+**Ownership over time** charts the lines owned on each day of history, and under it are
+the same cards Contributors has: one per person or one per repository, switched with
+*People / Repositories*, with a table of all of them below. Each gives the lines held at
+the end of the period, the change since it began, the share of all selected lines, and
+how many repositories or people are behind it. The cards follow the chart's reading,
+period, shape and zoom, and can be split by repository or by person, put on a shared
+scale, expanded, or opened out with *Numbers*. They start on their own scales, because
+one large holding would flatten the rest. Someone who held no lines at any point in the
+period has no card. A repository's figure counts a co-authored line once, so its people
+can add up to more than it.
 Ranked bars show the top owners and repository concentration. A people × repositories
 heatmap switches between credited lines and share within each repository, with
 expand controls, hover details and complete table alternatives. All charts use the
@@ -163,9 +173,9 @@ Lines with no selected authors leave the share base. Generated files, binary fil
 symlinks and submodules are skipped, and attribution ignores whitespace-only edits.
 
 Repository snapshots show the calculated commit and timestamp, including stale
-saved results when a refresh fails. This is a latest-snapshot view, with no date
-range filter. The existing **Ownership** page continues to measure
-commit concentration.
+saved results when a refresh fails. The period applies to Ownership over time and its
+cards; everything else on the page describes the latest snapshot. The existing
+**Ownership** page continues to measure commit concentration.
 
 Managed bare clones live under the app’s cache directory in `line-ownership/`.
 Credentials are passed only to the Git process, never stored in clone config.
@@ -421,7 +431,7 @@ remembers its own choice:
 | Commits | The ranking and the totals table |
 | Code frequency | Lines changed. Repositories add up to the chart above; people can exceed it, as co-authors each get full credit |
 | Ownership | Commit share, and the concentration table |
-| Line ownership | Top owners or largest repositories, and concentration |
+| Line ownership | The cards and their table, top owners or largest repositories, and concentration |
 | People | The list: one person's repositories, or one repository's people |
 
 The org-wide chart on Contributors can be split **by contributor** or **by

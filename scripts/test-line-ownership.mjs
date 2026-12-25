@@ -22,7 +22,7 @@ const sqlites = [];
 try {
   const output = join(work, "ownership.cjs");
   const modules = [
-    "src/lib/lineOwnership.ts", "src/lib/ownershipIdentity.ts", "src/lib/ownershipHistory.ts", "src/lib/ownershipMappings.ts",
+    "src/lib/lineOwnership.ts", "src/lib/ownershipIdentity.ts", "src/lib/ownershipHistory.ts", "src/lib/ownershipCards.ts", "src/lib/ownershipMappings.ts",
     "src/lib/contributorSelection.ts", "src/lib/db/lineOwnership.ts", "src/lib/db/index.ts", "src/lib/db/schema.ts",
     "src/lib/ingest/sync.ts", "src/lib/ingest/lineOwnership.ts", "src/lib/viz/axis.ts", "src/lib/ownershipBreakdown.ts",
   ];
@@ -410,6 +410,85 @@ try {
     "growth is on the previous period's change");
   assert.deepEqual(lib.ownershipReadingRows([], ["a"], "week", { aggregation: "trend", window: 2 }), []);
   pass("rate readings over ownership history");
+
+  /* ── Cards: one per person or repository ────────────────────────────── */
+
+  const day = (iso) => Date.parse(`${iso}T00:00:00Z`) / 1000;
+  const cardHistories = [
+    raw(1, [A1, A2, S, U], [
+      { committedAt: "2020-01-01T10:00:00Z", groups: [[[0, 1], 6], [[0, 2], 4]] },
+      { committedAt: "2020-02-10T10:00:00Z", groups: [[[0], 2], [[2], 4], [[3], 5]] },
+      { committedAt: "2020-04-03T10:00:00Z", groups: [[[0], 9], [[3], 1]] },
+    ]),
+    raw(2, [A1, S], [
+      { committedAt: "2020-02-20T10:00:00Z", groups: [[[0], 3]] },
+      { committedAt: "2020-03-05T10:00:00Z", groups: [[[1], 8]] },
+    ]),
+  ].map(lib.normalizeRepoHistory);
+  const cardIdentity = lib.resolveOwnershipPeople(cardHistories, idx());
+  const cardNames = new Map([[1, "org/one"], [2, "org/two"]]);
+  const cardIndex = (by, logins = []) =>
+    lib.indexOwnershipCards(cardHistories, cardIdentity, lib.selectOwnershipPeople(cardIdentity.index, logins), by, cardNames);
+  const headline = (split, logins = []) =>
+    lib.projectOwnershipHistory(cardHistories, cardIdentity, lib.selectOwnershipPeople(cardIdentity.index, logins), { split, limit: Infinity, repoNames: cardNames });
+
+  // Whatever the reading, a card is its own line in the chart above, including
+  // where a window opens part-way through a trend.
+  const near = (a, b, message) => assert.ok(a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < 1e-9), `${message}: ${a} against ${b}`);
+  for (const [by, split] of [["people", "people"], ["repos", "repository"]]) {
+    for (const logins of [[], ["alex"]]) {
+      const index = cardIndex(by, logins);
+      const chart = headline(split, logins);
+      assert.deepEqual(index.cards.map((c) => (by === "repos" ? `repo:${c.id}` : c.id)).sort(), chart.series.map((s) => s.key).sort(), "a card for every series");
+      for (const period of ["day", "week", "month", "quarter"]) {
+        for (const aggregation of ["cumulative", "period", "trend", "change", "growth", "withRate"]) {
+          const reading = { aggregation, window: 2 };
+          const rows = lib.ownershipReadingRows(chart.data, chart.series.map((s) => s.key), period, reading);
+          for (const start of [0, Math.floor(rows.length / 2)]) {
+            const window = { from: rows[start].week, to: rows[rows.length - 1].week };
+            for (const card of index.cards) {
+              const key = by === "repos" ? `repo:${card.id}` : card.id;
+              const drawn = lib.ownershipCardChart(card, index, window, { period, reading, split: false, limit: 8 });
+              assert.deepEqual(drawn.data.map((r) => r.week), rows.slice(start).map((r) => r.week), "the same buckets as the chart above");
+              near(drawn.data.map((r) => r.value), rows.slice(start).map((r) => r[key]), `${by} ${period} ${aggregation} from ${start}`);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const all = { from: day("2020-01-01"), to: day("2020-04-03") };
+  const personCards = lib.summarizeOwnershipCards(cardIndex("people"), all, "day");
+  const alexCard = personCards.find((c) => c.source.login === "alex");
+  assert.equal(alexCard.lines, 9);
+  assert.equal(alexCard.change, 9, "from the first commit, the change is everything");
+  assert.equal(alexCard.share, 0.5, "of the physical lines across every repository");
+  assert.equal(alexCard.held, 1);
+  assert.deepEqual(alexCard.parts.map((p) => [p.label, p.lines, p.change]), [["org/one", 9, 9]], "a repository gained and lost inside the window is not listed");
+  const spring = lib.summarizeOwnershipCards(cardIndex("people"), { from: day("2020-03-01"), to: day("2020-04-03") }, "day").find((c) => c.source.login === "alex");
+  assert.deepEqual([spring.before, spring.lines, spring.change], [5, 9, 4]);
+  assert.deepEqual(spring.parts.map((p) => [p.label, p.lines, p.change]), [["org/one", 9, 7], ["org/two", 0, -3]], "lines lost in the window are still accounted for");
+  assert.equal(spring.parts.reduce((n, p) => n + p.change, 0), spring.change, "and the parts add up to the card");
+  assert.equal(spring.held, 1);
+
+  const repoCards = lib.summarizeOwnershipCards(cardIndex("repos"), { from: day("2020-01-01"), to: day("2020-01-31") }, "day");
+  assert.deepEqual(repoCards.map((c) => c.source.name), ["org/one"], "a repository with no lines in the window has no card");
+  assert.equal(repoCards[0].lines, 10, "co-authored lines count once in a repository");
+  assert.equal(repoCards[0].parts.reduce((n, p) => n + p.lines, 0), 14, "and once for each of the people on them");
+  const january = lib.summarizeOwnershipCards(cardIndex("repos"), { from: day("2020-01-01"), to: day("2020-02-01") }, "month");
+  assert.equal(january.find((c) => c.source.id === "1").lines, 11, "a month runs to its last day");
+  assert.equal(january.find((c) => c.source.id === "2").lines, 3);
+
+  const oneSource = cardIndex("repos").cards.find((c) => c.id === "1");
+  const oneSplit = lib.ownershipCardChart(oneSource, cardIndex("repos"), all, { period: "day", reading: { aggregation: "cumulative", window: 2 }, split: true, limit: 1 });
+  assert.equal(oneSplit.series.at(-1).key, "other");
+  const oneWide = lib.ownershipCardChart(oneSource, cardIndex("repos"), all, { period: "day", reading: { aggregation: "cumulative", window: 2 }, split: true, limit: Infinity });
+  const across = (chart) => chart.data.map((row) => chart.keys.reduce((n, k) => n + row[k], 0));
+  assert.deepEqual(across(oneSplit), across(oneWide), "folding into Other keeps the height of the stack");
+  assert.equal(lib.summarizeOwnershipCards(cardIndex("people", [NO_CONTRIBUTORS]), all, "day").length, 0, "nobody selected, no cards");
+  assert.deepEqual(lib.summarizeOwnershipCards(lib.indexOwnershipCards([], cardIdentity, null, "repos", cardNames), all, "day"), []);
+  pass("person and repository cards: same figures as the chart above, windows, changes, co-authors, Other");
 
   const shareRows = [{ week: 0, a: 0.17, b: 0.04 }, { week: 1, a: 0.12, b: 0.06 }];
   assert.deepEqual(lib.fitAxis(shareRows, ["a", "b"], false, true), { domain: [0, 0.2], ticks: [0, 0.05, 0.1, 0.15, 0.2] }, "overlaid shares stretch to the largest one");

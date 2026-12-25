@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQueries, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useApp } from "../lib/state/app";
 import { PageShell } from "../components/PageShell";
@@ -15,6 +15,7 @@ import { ownershipAccountIndex, ownershipAccountRevision, ownershipDays, ownersh
 import { normalizeRepoHistory, type NormalizedRepoHistory, type RepoHistoryData } from "../lib/ownershipHistory";
 import { EMPTY_ACCOUNT_INDEX } from "../lib/ownershipIdentity";
 import { subscribeOwnership } from "../lib/ownershipEvents";
+import { listContributorMeta } from "../lib/db/queries";
 import { measure } from "../lib/perf";
 import { useScope, useScopedRepoIds } from "../lib/hooks";
 import { formatDate } from "../lib/agg/weeks";
@@ -78,6 +79,13 @@ export function LineOwnership() {
     enabled: db != null && accountRevision.data != null,
     queryFn: () => ownershipAccountIndex(db!),
     staleTime: Infinity,
+    placeholderData: keepPreviousData,
+  });
+
+  const avatars = useQuery({
+    queryKey: ["ownership-avatars", accountRevision.data],
+    enabled: db != null,
+    queryFn: async () => new Map((await listContributorMeta(db!)).flatMap((m) => m.avatar_url ? [[m.login.toLowerCase(), m.avatar_url] as const] : [])),
     placeholderData: keepPreviousData,
   });
 
@@ -166,10 +174,10 @@ export function LineOwnership() {
   const inspected = inspectRepoId != null && rows.some((r) => r.repoId === inspectRepoId && r.hasReport)
     ? inspectRepoId
     : [...filteredLinesByRepo].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-  const inspect = (repoId: number) => {
+  const inspect = useCallback((repoId: number) => {
     setInspectRepoId(repoId);
     inspectRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  };
+  }, []);
   const missing = rows.filter((r) => !r.hasReport).length;
   const failed = rows.filter((r) => r.status === "error").length;
   const legacy = rows.filter((r) => r.history.kind === "legacy").length;
@@ -194,7 +202,7 @@ export function LineOwnership() {
         <RepoFilter />
         <UserFilter support="full" snapshot={{ contributors, isLoading: loadingReports }} />
         {reports.length > 0 && <><Button onClick={() => downloadOwnership(exportReport, "csv")}>Export CSV</Button><Button onClick={() => downloadOwnership(exportReport, "json")}>Export JSON</Button></>}
-        <span className="ml-auto text-[11px] text-ink-muted" title="The period limits Ownership over time. Surviving-line figures describe the latest synced default branches.">
+        <span className="ml-auto text-[11px] text-ink-muted" title="The period limits Ownership over time and the cards beneath it. Other surviving-line figures describe the latest synced default branches.">
           {period === "all" ? "All history" : `${formatDate(range.fromMs)} – ${formatDate(range.toMs)}`} · latest synced default branches
         </span>
       </div>}>
@@ -222,7 +230,7 @@ export function LineOwnership() {
         {histories.length === 0 && !historyQueries.loading && !historyQueries.fetching && !historyStale
           ? <p className="text-[12px] text-ink-muted">Ownership history builds during sync. The daily chart appears once each default-branch commit has been recorded.</p>
           : <OwnershipHistoryChart histories={deferredHistories} selectedLogins={deferredLogins} accounts={accountIndex}
-            loading={historyQueries.loading || historyStale} repositories={historyRepositories}
+            loading={historyQueries.loading || historyStale} repositories={historyRepositories} avatars={avatars.data} onInspect={inspect}
             window={period === "all" ? null : { fromMs: range.fromMs, toMs: range.toMs }} />}
         <LineOwnershipCharts summary={summary} repositories={chartRepositories} loading={reportQueries.fetching.some(Boolean) || summaryStale} />
         <div ref={inspectRef} className="scroll-mt-4">
