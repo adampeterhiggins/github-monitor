@@ -5,12 +5,19 @@ import { getVersion } from "@tauri-apps/api/app";
 /**
  * In-app updates.
  *
- * The release repository is public, so the updater works anonymously — no
- * headers, no Rust. The manifest is served from `raw.githubusercontent.com` on
- * the `releases` branch (a stable URL, unlike per-release asset ids) and points
- * the download at the asset's `api.github.com/.../releases/assets/<id>` URL,
- * which honours the updater's `Accept: application/octet-stream`.
+ * The release repository is public, so the updater works anonymously, without
+ * Rust. The manifest is `latest.json` on the `releases` branch (a stable URL,
+ * unlike per-release asset ids) and points the download at the asset's
+ * `api.github.com/.../releases/assets/<id>` URL.
+ *
+ * It is read through GitHub's API, which is at most a minute behind, and from
+ * `raw.githubusercontent.com`, which can be five, if the API refuses.
  */
+
+/** Makes the API send the file itself rather than a description of it. */
+const READ_FILE = { Accept: "application/vnd.github.raw+json" };
+/** Has to replace READ_FILE, which would get a description of the asset. */
+const DOWNLOAD_FILE = { Accept: "application/octet-stream" };
 
 export type UpdatePhase =
   | "idle"
@@ -66,7 +73,7 @@ export interface CheckOutcome {
 export async function checkForUpdate(): Promise<CheckOutcome> {
   const version = await currentVersion();
 
-  const update = await check({ timeout: 30_000 });
+  const update = await check({ timeout: 30_000, headers: READ_FILE });
   const lastCheckedAt = new Date().toISOString();
 
   if (!update) {
@@ -129,10 +136,20 @@ export async function installUpdate(
           break;
       }
     },
+    { headers: DOWNLOAD_FILE },
   );
 
   onProgress({ phase: "ready", progress: 1 });
 }
+
+const messageOf = (err: unknown) => (err as Error)?.message ?? String(err);
+
+/** The manifest was readable, but the file it links to is gone from the release. */
+export const isMissingDownload = (err: unknown) =>
+  /download request failed with status: 404/i.test(messageOf(err));
+
+export const sameDownload = (a: Update, b: Update) =>
+  JSON.stringify(a.rawJson.platforms) === JSON.stringify(b.rawJson.platforms);
 
 export async function restartToApply(): Promise<void> {
   await relaunch();
@@ -173,10 +190,13 @@ export function formatBytes(bytes: number): string {
  * all configuration or access problems rather than bugs.
  */
 export function describeUpdateError(err: unknown): string {
-  const message = (err as Error)?.message ?? String(err);
+  const message = messageOf(err);
 
-  if (/404|not found/i.test(message)) {
-    return "Could not read the update manifest (404). No release has been published yet.";
+  if (isMissingDownload(err)) {
+    return "GitHub no longer has this download, usually because the release was just replaced. Wait a minute, press Check now, then install again.";
+  }
+  if (/could not fetch a valid release json/i.test(message)) {
+    return "Could not read the list of updates from GitHub. Try again in a few minutes.";
   }
   if (/401|403|unauthor|forbidden/i.test(message)) {
     return "GitHub rejected the update check. Rate limits reset hourly — try again later.";

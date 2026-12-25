@@ -27,6 +27,8 @@ BUNDLE_DIR := $(TARGET)/universal-apple-darwin/release/bundle
 FRONTEND_DIST := node_modules/.cache/github-monitor/dist
 TARBALL    := $(BUNDLE_DIR)/macos/$(APP_NAME).app.tar.gz
 KEY_FILE   := .updater/signing.key
+# Prints what GitHub has for a version: published=, newer= and dmg_sha256=.
+RELEASE_STATE ?= scripts/release-state.mjs
 
 # Knobs, matching the ergonomics of the reference Makefiles.
 FORCE ?= 0
@@ -459,12 +461,13 @@ release-local: signing-key ## Full release without CI of this checkout's commit 
 	fi; \
 	MK="$$(mktemp "$${TMPDIR:-/tmp}/github-monitor-release-mk.XXXXXX")" || exit 1; \
 	cp "$(abspath $(firstword $(MAKEFILE_LIST)))" "$$MK" || exit 1; \
+	cp "$(abspath $(RELEASE_STATE))" "$$MK.mjs" || exit 1; \
 	KEY="$${TAURI_SIGNING_PRIVATE_KEY:-$$(cat "$(KEY_FILE)")}"; \
 	echo "==> Releasing $$(git log -1 --format='%h %s' "$$COMMIT") in $$WT"; \
 	( cd "$$WT" && GITHUB_MONITOR_WORKTREE_SCRATCH=0 TAURI_SIGNING_PRIVATE_KEY="$$KEY" \
-		$(MAKE) --no-print-directory -f "$$MK" release-local-here REF= OFFBRANCH=1 FORCE=$(FORCE) YES=$(YES) PUSH=$(PUSH) ); \
+		$(MAKE) --no-print-directory -f "$$MK" release-local-here RELEASE_STATE="$$MK.mjs" REF= OFFBRANCH=1 FORCE=$(FORCE) YES=$(YES) PUSH=$(PUSH) ); \
 	RC=$$?; \
-	rm -f "$$MK"; \
+	rm -f "$$MK" "$$MK.mjs"; \
 	TAGGED="$$(git -C "$$WT" tag --points-at HEAD | grep '^v' | head -n 1)"; \
 	if [ "$$RC" != "0" ] && [ -n "$$TAGGED" ]; then \
 		echo "The release stopped. Retry it with: make release-local REF=$$TAGGED YES=$(YES)"; \
@@ -528,6 +531,8 @@ publish-local-%: ## Publish the built bundle for X.Y.Z: push, release, manifest,
 	V="$*"; \
 	CONF="$$(node -p 'require("./src-tauri/tauri.conf.json").version')"; \
 	if [ "$$CONF" != "$$V" ]; then echo "tauri.conf.json is $$CONF, not $$V. Build v$$V first."; exit 1; fi; \
+	STATE="$$(GH_TOKEN="$$(gh auth token)" node "$(RELEASE_STATE)" --tag "v$$V" --repo $(REPO))"; \
+	eval "$$STATE"; \
 	TMP="$$(mktemp -d)"; \
 	cp "$(TARBALL)" "$$TMP/github-monitor_$${V}_universal.app.tar.gz"; \
 	cp "$(TARBALL).sig" "$$TMP/github-monitor_$${V}_universal.app.tar.gz.sig"; \
@@ -545,12 +550,18 @@ publish-local-%: ## Publish the built bundle for X.Y.Z: push, release, manifest,
 	fi; \
 	git push origin "refs/tags/v$$V" --force; \
 	echo "--> Publishing the GitHub release"; \
-	if gh release view "v$$V" --repo $(REPO) >/dev/null 2>&1; then \
+	if [ "$$published" = "true" ] && [ "$(FORCE)" != "1" ]; then \
+		echo "v$$V is already published; keeping its files (FORCE=1 replaces them)"; \
+	elif gh release view "v$$V" --repo $(REPO) >/dev/null 2>&1; then \
 		gh release upload "v$$V" "$$TMP"/* --repo $(REPO) --clobber; \
 	else \
 		gh release create "v$$V" "$$TMP"/* --repo $(REPO) --title "v$$V" --generate-notes --verify-tag; \
 	fi; \
 	rm -rf "$$TMP"; \
+	if [ -n "$$newer" ] && [ "$(FORCE)" != "1" ]; then \
+		echo "v$$newer is newer, so app updates and Homebrew stay on it (FORCE=1 moves them to v$$V)."; \
+		exit 0; \
+	fi; \
 	echo "--> Writing the update manifest"; \
 	GH_TOKEN="$$(gh auth token)" node scripts/build-update-manifest.mjs --tag "v$$V" --out latest.json; \
 	$(SUBMAKE) publish-manifest VERSION_ARG="$$V"; \
@@ -588,6 +599,13 @@ publish-manifest: ## Publish ./latest.json to the releases branch
 	if [ -n "$$STASH" ]; then git stash pop >/dev/null 2>&1 || true; fi
 
 manifest-%: ## Generate and publish the manifest for an existing release
+	@set -e; \
+	STATE="$$(GH_TOKEN="$$(gh auth token)" node "$(RELEASE_STATE)" --tag "v$*" --repo $(REPO))"; \
+	eval "$$STATE"; \
+	if [ -n "$$newer" ] && [ "$(FORCE)" != "1" ]; then \
+		echo "v$$newer is newer than v$*. Pass FORCE=1 to point app updates back to v$*."; \
+		exit 1; \
+	fi
 	@GH_TOKEN="$$(gh auth token)" node scripts/build-update-manifest.mjs --tag "v$*" --out latest.json
 	@$(SUBMAKE) publish-manifest VERSION_ARG="$*"
 	@$(SUBMAKE) verify-release-$*
@@ -595,9 +613,14 @@ manifest-%: ## Generate and publish the manifest for an existing release
 tap-update: ## Update the Homebrew tap cask for the current version (CI does this too)
 	@set -e; \
 	V="$(VERSION)"; \
-	DMG="$$(ls "$(BUNDLE_DIR)"/dmg/*.dmg 2>/dev/null | head -n 1)"; \
-	if [ -z "$$DMG" ]; then echo "No dmg under $(BUNDLE_DIR)/dmg — run 'make build' first."; exit 1; fi; \
-	SHA="$$(shasum -a 256 "$$DMG" | awk '{print $$1}')"; \
+	STATE="$$(GH_TOKEN="$$(gh auth token)" node "$(RELEASE_STATE)" --tag "v$$V" --repo $(REPO))"; \
+	eval "$$STATE"; \
+	SHA="$$dmg_sha256"; \
+	if [ -z "$$SHA" ]; then echo "v$$V has no published .dmg."; exit 1; fi; \
+	if [ -n "$$newer" ] && [ "$(FORCE)" != "1" ]; then \
+		echo "v$$newer is newer than v$$V. Pass FORCE=1 to point Homebrew back to v$$V."; \
+		exit 1; \
+	fi; \
 	TMP="$$(mktemp -d)"; \
 	trap 'rm -rf "$$TMP"' EXIT; \
 	gh repo clone $(TAP_REPO) "$$TMP/tap" -- --depth 5 >/dev/null; \
