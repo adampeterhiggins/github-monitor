@@ -34,7 +34,20 @@ tauri-plugin-sql = { version = "2.4.0", features = ["sqlite"] }
 tauri-plugin-updater = "2.10.1"
 tauri-plugin-process = "2.3.1"
 tauri-plugin-dialog = "2.7.2"
+# Read-only SQL for agents. The SQL plugin already builds sqlx with SQLite; its own
+# connection can write, so agents get a separate one. libsqlite3-sys is only for
+# the ATTACH limit sqlx does not expose, and must stay the version sqlx links.
+sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio"] }
+libsqlite3-sys = "0.30"
+futures-util = { version = "0.3", default-features = false }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# All already in the tree through wry; used to photograph the app's own page.
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSData", "NSDictionary", "NSError", "NSString", "NSValue"] }
+objc2-app-kit = { version = "0.3", features = ["NSBitmapImageRep", "NSImage", "NSImageRep"] }
+objc2-web-kit = { version = "0.3", features = ["WKSnapshotConfiguration", "WKWebView", "block2", "objc2-app-kit"] }
 
 [dev-dependencies]
 tempfile = "3"
