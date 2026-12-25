@@ -6,7 +6,9 @@ import {
   describeUpdateError,
   initialUpdateState,
   installUpdate,
+  isMissingDownload,
   restartToApply,
+  sameDownload,
   type UpdateState,
 } from "../updates";
 
@@ -78,7 +80,17 @@ export const useUpdates = create<UpdateStore>((set, get) => ({
     if (!pendingUpdate || get().busy) return;
     set({ busy: true });
     try {
-      await installUpdate(pendingUpdate, (p) => set(p));
+      try {
+        await installUpdate(pendingUpdate, (p) => set(p));
+      } catch (err) {
+        if (!isMissingDownload(err)) throw err;
+        // The release's files were replaced after the check, so its link is dead.
+        const { update, state } = await checkForUpdate();
+        if (update && sameDownload(update, pendingUpdate)) throw err;
+        pendingUpdate = update;
+        set(state);
+        if (update) await installUpdate(update, (p) => set(p));
+      }
     } catch (err) {
       set({ phase: "error", error: describeUpdateError(err) });
     } finally {

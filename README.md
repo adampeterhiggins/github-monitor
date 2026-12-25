@@ -355,22 +355,45 @@ tag. That mismatch is silent but nasty: the updater compares against the config
 version, so the app would either re-offer a version it already runs or never offer
 it at all.
 
+### One version is published once
+
+Pushing a tag starts the workflow, including the tag `make release-local`
+pushes. Building the same version twice would replace files people are already
+downloading, and the app's link to the old ones would return a 404. So:
+
+- **the workflow skips a version that is already published** with all its files.
+  It asks before building, and again before publishing. If `release-local` fails
+  after pushing its tag, the workflow finds nothing published and does the
+  release itself;
+- **`make release-local` keeps the files** of a version that is already published;
+- **an older version never takes over from a newer one.** A slow run for 0.2.37
+  that ends after 0.2.38 is out still publishes its own files, but the update
+  manifest, Homebrew and the "Latest" badge stay on 0.2.38.
+
+To rebuild a published version, delete its release first, or pass `FORCE=1` to
+`make`. `FORCE=1` is also how `make manifest-X.Y.Z` points updates back to an
+older version. The checks are in `scripts/release-state.mjs`.
+
 ### How updates reach the app
 
 The repository is public, so the updater works anonymously — the check sends no
-credentials at all. The manifest lives on the `releases` branch (a stable URL,
-unlike per-release asset ids) at
-`raw.githubusercontent.com/…/releases/latest.json`, and points the download at
-the asset's `api.github.com` URL, which honours the updater's
-`Accept: application/octet-stream`.
+credentials at all. The manifest is `latest.json` on the `releases` branch (a
+stable URL, unlike per-release asset ids), and points the download at the asset's
+`api.github.com` URL, which honours `Accept: application/octet-stream`.
 
-**`raw.githubusercontent.com` caches**, so a freshly published manifest is not
-served immediately. Measured on the v0.1.1 release: **182 seconds** between the
-commit landing on the `releases` branch and raw serving it. Harmless for updates,
-which are not urgent, but it means:
+The app reads the manifest through GitHub's contents API, which is at most a
+minute behind. Without a sign-in that allows 60 requests an hour from one
+address, so if it refuses, the app reads `raw.githubusercontent.com` instead. If
+a download has gone by the time you install it, the app reads the manifest again
+and uses the new link.
 
-- the app will not offer a new release for roughly three minutes after the run
-  goes green;
+**`raw.githubusercontent.com` caches** for up to five minutes, so a freshly
+published manifest is not served there immediately. Measured on the v0.1.1
+release: **182 seconds** between the commit landing on the `releases` branch and
+raw serving it. That means:
+
+- versions up to 0.2.38, which only read raw, will not offer a new release for a
+  few minutes after the run goes green;
 - **verification must not gate on raw**, or every release would look broken. Both
   the workflow and `make verify-release` check the `releases` branch through the
   contents API, which is authoritative about what was committed, and report raw's

@@ -51,6 +51,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEU0NUY2M0UzRDUzODI0MkMKUldRc0pEalY0Mk5mNUEvNVZBM2sxNGQ2WU9seFAxb0cyYkY0b0tuZ0lkNW11eGJTY0RWaUVqa3gK",
       "endpoints": [
+        "https://api.github.com/repos/adampeterhiggins/github-monitor/contents/latest.json?ref=releases",
         "https://raw.githubusercontent.com/adampeterhiggins/github-monitor/releases/latest.json"
       ],
       "windows": {

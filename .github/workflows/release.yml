@@ -34,6 +34,7 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       previous_tag: ${{ steps.previous.outputs.previous_tag }}
       ref: ${{ steps.meta.outputs.ref }}
+      published: ${{ steps.state.outputs.published }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -77,9 +78,32 @@ jobs:
           echo "previous_tag=$previous" >> "$GITHUB_OUTPUT"
           echo "Previous tag: ${previous:-<none>}"
 
+      # `make release-local` publishes a version itself, but the tag it pushes
+      # starts this workflow too. Building it again would replace files people are
+      # already downloading, and the update links to the old ones would stop working.
+      - id: state
+        name: Skip a version that is already published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          # Its tag goes up seconds before its files do. The tagged commit is off the
+          # default branch, so give those a moment; if nothing appears, release here.
+          wait=0
+          git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH" || wait=90
+          state="$(node scripts/release-state.mjs --tag "$TAG" --wait "$wait")"
+          echo "$state" | tee -a "$GITHUB_OUTPUT"
+          if grep -qx 'published=true' <<< "$state"; then
+            echo "::notice::$TAG is already published, so there is nothing to build." \
+                 "To build it again, delete the release first."
+          fi
+
   build:
     name: Build macOS bundle
     needs: [preflight]
+    if: needs.preflight.outputs.published != 'true'
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -164,6 +188,9 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+    outputs:
+      newer: ${{ steps.after.outputs.newer }}
+      dmg_sha256: ${{ steps.after.outputs.dmg_sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -175,7 +202,20 @@ jobs:
           name: macos-bundle
           path: dist-release
 
+      # Asked again because the build takes minutes, and someone may have published
+      # this version, or a newer one, in that time.
+      - id: before
+        name: Check what is published now
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          set -euo pipefail
+          state="$(node scripts/release-state.mjs --tag "$TAG")"
+          echo "$state" | tee -a "$GITHUB_OUTPUT"
+
       - name: Publish release
+        if: steps.before.outputs.published != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.preflight.outputs.tag }}
@@ -183,7 +223,7 @@ jobs:
           name: ${{ needs.preflight.outputs.tag }}
           generate_release_notes: true
           previous_tag: ${{ needs.preflight.outputs.previous_tag }}
-          make_latest: true
+          make_latest: ${{ steps.before.outputs.newer == '' }}
           files: |
             dist-release/*.app.tar.gz
             dist-release/*.app.tar.gz.sig
@@ -192,26 +232,29 @@ jobs:
           fail_on_unmatched_files: true
           token: ${{ github.token }}
 
+      - id: after
+        name: Read back the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          set -euo pipefail
+          state="$(node scripts/release-state.mjs --tag "$TAG")"
+          echo "$state" | tee -a "$GITHUB_OUTPUT"
+          newer="$(sed -n 's/^newer=//p' <<< "$state")"
+          if [[ -n "$newer" ]]; then
+            echo "::notice::v$newer is newer, so app updates and Homebrew stay on it."
+          fi
+
   tap:
     name: Update Homebrew tap
     needs: [preflight, release]
+    if: needs.release.outputs.newer == ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: macos-bundle
-          path: dist-release
-
-      - name: Compute dmg sha256
-        id: digest
-        run: |
-          set -euo pipefail
-          sha="$(shasum -a 256 "dist-release/github-monitor_${{ needs.preflight.outputs.version }}_universal.dmg" | cut -d' ' -f1)"
-          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
-
       - name: Require tap token
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
@@ -232,9 +275,14 @@ jobs:
       - name: Update the cask and push
         env:
           VERSION: ${{ needs.preflight.outputs.version }}
-          SHA256: ${{ steps.digest.outputs.sha256 }}
+          # The published file's own checksum, whoever published it.
+          SHA256: ${{ needs.release.outputs.dmg_sha256 }}
         run: |
           set -euo pipefail
+          if [[ -z "$SHA256" ]]; then
+            echo "::error::GitHub gave no checksum for the published .dmg."
+            exit 1
+          fi
           sed -i -E \
             -e "s/^  version \".*\"/  version \"${VERSION}\"/" \
             -e "s/^  sha256 \".*\"/  sha256 \"${SHA256}\"/" \
@@ -252,6 +300,7 @@ jobs:
   manifest:
     name: Update updater manifest
     needs: [preflight, release]
+    if: needs.release.outputs.newer == ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
