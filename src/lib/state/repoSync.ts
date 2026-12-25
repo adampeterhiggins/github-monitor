@@ -6,6 +6,7 @@ import type { SyncStatus } from "../db";
 import {
   ALL_ENDPOINTS,
   ENDPOINT_LABELS,
+  RESUMABLE_ENDPOINTS,
   runSync,
   shouldSkip,
   type EndpointId,
@@ -120,7 +121,7 @@ export function useRepoSync(
         const label = ENDPOINT_LABELS[endpoint] ?? endpoint;
         if (status === "pending") {
           pending++;
-          outstandingLabels.push(`${label} (${endpoint === "line_ownership" ? "unfinished sync" : "GitHub still computing"})`);
+          outstandingLabels.push(`${label} (${RESUMABLE_ENDPOINTS.has(endpoint) ? "unfinished sync" : "GitHub still computing"})`);
         } else if (status === "error") {
           errored++;
           // The reason matters more than the fact; without it the only way to find

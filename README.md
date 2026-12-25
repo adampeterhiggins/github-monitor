@@ -420,8 +420,8 @@ deletions are credited in full to the git author and every co-author, which is
 how `stats/contributors` credits them, so seven days add up to that week.
 A database from before line counts were stored catches up by itself: the next
 sync that reads commits walks each outdated repository's whole history once,
-then goes back to incremental fetches. Repositories a sync skips, such as
-archived ones, are offered a **Backfill daily commits** button instead.
+then goes back to incremental fetches. **Backfill daily commits** does the same
+straight away, for just the repositories that need it.
 
 Enable **PR commits only** to exclude direct commits from the timeline,
 contributor totals and rankings, and repository chart splits, for every
@@ -631,11 +631,37 @@ Sync** offers:
 - **Full re-sync** — explicitly ignores every checkpoint and re-fetches everything.
   This is mainly for recovery and for changed token permissions.
 
+**Pull requests, issues and Actions runs are read all the way back.** A repository's
+first sync walks each list newest first, with no limit on age or number, and stores
+every page as it arrives along with its place. `history_state` records when the walk
+reaches the end; until then the repository counts as unfinished, however the sync
+ended. One that was cancelled or failed continues from the place it had reached,
+after fetching whatever changed in the meantime. The checkpoint is the time reading
+began, so a change made during a long walk arrives with the next sync.
+
+GitHub allows 5,000 requests an hour, counted separately for pull requests and issues
+(GraphQL) and Actions (REST), and each returns at most 100 records. A sync that runs
+out waits for the reset. A repository with hundreds of thousands of runs takes
+thousands of requests the first time and again on a full re-sync, but can be
+cancelled and continued.
+
+GitHub deletes old workflow runs, so Actions history starts with the oldest it still
+has. Runs already stored are kept after GitHub drops them. A run that was still going
+is fetched again by the next sync, but one that finished and was re-run later is not:
+its list cannot be read by update time.
+
+Older versions stopped at a year, or at 2,000 pull requests or 300 runs, and still
+called the repository finished. Nothing they stored says where that happened, so after
+upgrading every repository is listed under **Incomplete data** until its history has
+been read once. The next **Sync changes** does that for the selected repositories,
+finished archived ones included. The backfill button, offered in Settings & sync and
+on the pages that show this data, does only that.
+
 Traffic is the intentional exception: GitHub only retains its rolling 14-day
-window, so it is sampled every time (except for finished archived repositories). PR and
-issue pagination is ordered by update time rather than creation time; this ensures an older item that was merged, closed,
-or commented on after the previous sync is refreshed without walking the full
-history. Endpoints which GitHub only exposes as aggregate snapshots still return a
+window, so it is sampled every time (except for finished archived repositories). Once a
+repository's history is complete, its pull requests and issues are read by update time
+rather than creation time, so an older item that was merged, closed or commented on
+after the previous sync is refreshed without walking the history again. Endpoints which GitHub only exposes as aggregate snapshots still return a
 complete payload when their repository has changed, but unchanged repositories no
 longer incur those downloads.
 
@@ -646,7 +672,7 @@ What counts as finished:
 | `ok` | skip | got the data |
 | `empty` | skip | a repository with no commits still has none |
 | `forbidden` | skip | no access will not change without a new token |
-| `pending` | **retry** | GitHub was still computing; retrying usually succeeds |
+| `pending` | **retry** | GitHub was still computing, or a history was cut short |
 | `error` | **retry** | transient failures are the common case |
 | *(no record)* | **attempt** | new repository, or a run that stopped early |
 

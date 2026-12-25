@@ -10,7 +10,7 @@ import {
 } from "../lib/db/queries";
 import { useApp } from "../lib/state/app";
 import { BySwitch, useBy } from "../components/BySwitch";
-import { CommitBackfillNotice } from "../components/CommitBackfillNotice";
+import { BackfillNotice } from "../components/BackfillNotice";
 import { PrOnlyNote, PrOnlyToggle } from "../components/PrOnlyFilter";
 import { axisWeeksFor, commitBounds, formatDate } from "../lib/agg/weeks";
 import { PageShell } from "../components/PageShell";
@@ -108,7 +108,7 @@ export function CodeFrequency() {
       filterExtra={<PrOnlyToggle />}
     >
       <div className="flex flex-col gap-4">
-        {prOnly ? <CommitBackfillNotice repoIds={scope.repoIds} /> : null}
+        {prOnly ? <BackfillNotice repoIds={scope.repoIds} kinds={["commits"]} /> : null}
         <PrOnlyNote extra="Commits GitHub could not attribute to an account are not in the daily log, so totals can sit below the unfiltered view." />
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <StatTile label="Additions" value={additions} />

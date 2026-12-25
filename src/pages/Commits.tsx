@@ -12,7 +12,7 @@ import {
 } from "../lib/db/queries";
 import { useApp } from "../lib/state/app";
 import { BySwitch, useBy } from "../components/BySwitch";
-import { CommitBackfillNotice } from "../components/CommitBackfillNotice";
+import { BackfillNotice } from "../components/BackfillNotice";
 import { PrOnlyNote, PrOnlyToggle } from "../components/PrOnlyFilter";
 import { WEEK_SECONDS, axisWeeksFor, commitBounds, formatDate } from "../lib/agg/weeks";
 import { PageShell } from "../components/PageShell";
@@ -124,7 +124,7 @@ export function Commits() {
       }
     >
       <div className="flex flex-col gap-4">
-        {prOnly ? <CommitBackfillNotice repoIds={scope.repoIds} /> : null}
+        {prOnly ? <BackfillNotice repoIds={scope.repoIds} kinds={["commits"]} /> : null}
         <PrOnlyNote extra="Commits by day of week then follows the contributor filter too." />
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <StatTile label="Commits" value={total} hint="Default branch, excluding merges" />

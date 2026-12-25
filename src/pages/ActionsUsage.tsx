@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { useScope, useScopedQuery } from "../lib/hooks";
 import { actionsDaily, actionsSummary, workflowDurations } from "../lib/db/queries";
 import { formatDate } from "../lib/agg/weeks";
+import { BackfillNotice } from "../components/BackfillNotice";
 import { PageShell } from "../components/PageShell";
 import { DailyLines, RankedBars, StatusBar } from "../components/charts";
 import { ReadingChart, ReadingOptions, useReading } from "../components/ReadingChart";
@@ -75,6 +76,7 @@ export function ActionsUsage() {
       }`}
       userFilter="none"
     >
+      <BackfillNotice repoIds={scope.repoIds} kinds={["actions"]} />
       <div className="flex flex-col gap-4">
         <Callout>
           Derived from workflow-run records rather than GitHub's billing API, so durations are

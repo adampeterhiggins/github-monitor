@@ -6,7 +6,7 @@ import { clearAnalytics } from "../lib/db";
 import { syncProblems, type SyncProblem } from "../lib/db/queries";
 import { useRepoSync } from "../lib/state/repoSync";
 import { clearToken } from "../lib/auth";
-import { ENDPOINT_LABELS, type EndpointId } from "../lib/ingest/sync";
+import { ENDPOINT_LABELS, RESUMABLE_ENDPOINTS, type EndpointId } from "../lib/ingest/sync";
 import { Button, Callout, Card, CardHeader, DataTable, Spinner, full } from "../components/ui";
 import { SyncPanel } from "../components/SyncPanel";
 import { RepoSelectionPanel } from "../components/RepoSelectionPanel";
@@ -225,7 +225,7 @@ function SyncProblemsCard() {
                     : undefined
                 }
               >
-                {r.status === "pending" && r.endpoint !== "line_ownership" ? "Still computing on GitHub" : (r.error ?? r.status)}
+                {r.status === "pending" && !RESUMABLE_ENDPOINTS.has(r.endpoint) ? "Still computing on GitHub" : (r.error ?? r.status)}
               </span>
             ),
           },
@@ -246,7 +246,7 @@ function SyncProblemsCard() {
                   disabled={repoSync.busy}
                   onClick={() => void repoSync.retryPair(r.repo_id, r.endpoint as EndpointId)}
                   title={
-                    r.status === "pending" && r.endpoint !== "line_ownership"
+                    r.status === "pending" && !RESUMABLE_ENDPOINTS.has(r.endpoint)
                       ? "Ask GitHub again — it may have finished computing by now"
                       : "Retry just this item"
                   }

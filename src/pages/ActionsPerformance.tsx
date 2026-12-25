@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useScope, useScopedQuery } from "../lib/hooks";
 import { workflowDurations } from "../lib/db/queries";
+import { BackfillNotice } from "../components/BackfillNotice";
 import { PageShell } from "../components/PageShell";
 import { RankedBars } from "../components/charts";
 import {
@@ -87,6 +88,7 @@ export function ActionsPerformance() {
       }`}
       userFilter="none"
     >
+      <BackfillNotice repoIds={scope.repoIds} kinds={["actions"]} />
       <div className="flex flex-col gap-4">
         <Callout>
           Durations are wall-clock elapsed time from run start to last update, computed from

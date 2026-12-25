@@ -18,7 +18,6 @@ import type {
   GhTrafficPath,
   GhTrafficReferrer,
   GhTrafficViews,
-  GhWorkflowRun,
 } from "../github/types";
 
 /**
@@ -492,52 +491,4 @@ export async function writeDependabotAlerts(
       rows,
     });
   });
-}
-
-export async function writeWorkflowRuns(
-  db: Database,
-  repoId: number,
-  runs: GhWorkflowRun[],
-): Promise<void> {
-  const rows = runs.map((r) => {
-    const started = r.run_started_at ?? r.created_at;
-    const duration =
-      started && r.updated_at
-        ? new Date(r.updated_at).getTime() - new Date(started).getTime()
-        : null;
-    return [
-      repoId,
-      r.id,
-      r.workflow_id ?? null,
-      r.name ?? null,
-      r.event ?? null,
-      r.status ?? null,
-      r.conclusion ?? null,
-      r.created_at ?? null,
-      started ?? null,
-      r.updated_at ?? null,
-      // A negative span means GitHub restated timestamps; treat it as unknown.
-      duration != null && duration >= 0 ? duration : null,
-    ];
-  });
-  await withWriteLock(() =>
-    bulkInsert(db, {
-      table: "workflow_runs",
-      columns: [
-        "repo_id",
-        "run_id",
-        "workflow_id",
-        "name",
-        "event",
-        "status",
-        "conclusion",
-        "created_at",
-        "started_at",
-        "updated_at",
-        "duration_ms",
-      ],
-      conflictColumns: ["repo_id", "run_id"],
-      rows,
-    }),
-  );
 }

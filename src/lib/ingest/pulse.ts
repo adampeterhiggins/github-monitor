@@ -1,6 +1,6 @@
 import type Database from "@tauri-apps/plugin-sql";
-import type { GitHubClient } from "../github/client";
-import { bulkInsert, withWriteLock } from "../db";
+import { GitHubError, type GitHubClient } from "../github/client";
+import { syncHistory, type HistoryPage } from "./history";
 
 /**
  * Pulse has no dedicated REST endpoint, so it is derived from pull requests and
@@ -44,236 +44,179 @@ interface IssueNode {
 
 interface Connection<T> {
   pageInfo: { hasNextPage: boolean; endCursor: string | null };
-  nodes: T[];
+  nodes: Array<T | null>;
 }
 
-type PrPage = { repository: { pullRequests: Connection<PrNode> } | null };
-type IssuePage = { repository: { issues: Connection<IssueNode> } | null };
+/** One of the two connections, and how its nodes become rows. */
+interface PulseKind<T> {
+  table: "pull_requests" | "issues";
+  connection: "pullRequests" | "issues";
+  label: string;
+  fields: string;
+  columns: string[];
+  values: (node: T) => unknown[];
+}
 
-const PR_QUERY = `
-query PullRequests($owner: String!, $name: String!, $cursor: String) {
+const PULL_REQUESTS: PulseKind<PrNode> = {
+  table: "pull_requests",
+  connection: "pullRequests",
+  label: "pull requests",
+  fields:
+    "number title state createdAt updatedAt mergedAt closedAt additions deletions author { login } comments { totalCount } reviews { totalCount }",
+  columns: [
+    "number", "author", "title", "state", "created_at", "merged_at", "closed_at",
+    "additions", "deletions", "comments", "reviews",
+  ],
+  values: (pr) => [
+    pr.number, pr.author?.login ?? null, pr.title, pr.state, pr.createdAt, pr.mergedAt, pr.closedAt,
+    pr.additions ?? 0, pr.deletions ?? 0, pr.comments?.totalCount ?? 0, pr.reviews?.totalCount ?? 0,
+  ],
+};
+
+const ISSUES: PulseKind<IssueNode> = {
+  table: "issues",
+  connection: "issues",
+  label: "issues",
+  fields: "number title state createdAt updatedAt closedAt author { login } comments { totalCount }",
+  columns: ["number", "author", "title", "state", "created_at", "closed_at", "comments"],
+  values: (issue) => [
+    issue.number, issue.author?.login ?? null, issue.title, issue.state, issue.createdAt, issue.closedAt,
+    issue.comments?.totalCount ?? 0,
+  ],
+};
+
+const pageQuery = (kind: PulseKind<never>) => `
+query($owner: String!, $name: String!, $cursor: String, $orderBy: IssueOrder!, $first: Int!) {
   repository(owner: $owner, name: $name) {
-    pullRequests(first: 100, orderBy: { field: UPDATED_AT, direction: DESC }, after: $cursor) {
+    ${kind.connection}(first: $first, orderBy: $orderBy, after: $cursor) {
       pageInfo { hasNextPage endCursor }
-      nodes {
-        number
-        title
-        state
-        createdAt
-        updatedAt
-        mergedAt
-        closedAt
-        additions
-        deletions
-        author { login }
-        comments { totalCount }
-        reviews { totalCount }
-      }
+      nodes { ${kind.fields} }
     }
   }
 }`;
 
-const ISSUE_QUERY = `
-query Issues($owner: String!, $name: String!, $cursor: String) {
-  repository(owner: $owner, name: $name) {
-    issues(first: 100, orderBy: { field: UPDATED_AT, direction: DESC }, after: $cursor) {
-      pageInfo { hasNextPage endCursor }
-      nodes {
-        number
-        title
-        state
-        createdAt
-        updatedAt
-        closedAt
-        author { login }
-        comments { totalCount }
-      }
-    }
-  }
-}`;
+/**
+ * Records per request. GitHub gives up on a query after about ten seconds, and a
+ * hundred pull requests with line counts can take nearly that long, so a page it
+ * cannot serve is asked for in smaller pieces before the walk is called failed.
+ */
+const PAGE_SIZES = [100, 50, 20] as const;
 
-/** Safety rail: 20 pages is 2,000 records per repo per type. */
-const MAX_PAGES = 20;
+type OrderField = "CREATED_AT" | "UPDATED_AT";
 
 export interface SyncPulseOptions {
   client: GitHubClient;
   db: Database;
   repos: PulseRepo[];
-  /** Stop paginating once records were last updated before this timestamp. */
-  sinceIso: string;
-  /** Optional per-repository checkpoints used by incremental refreshes. */
-  sinceIsoByRepo?: ReadonlyMap<number, string>;
+  /** Read complete histories again from the start. */
+  restart?: boolean;
   signal?: AbortSignal;
-  onRepoDone?: (fullName: string) => void | Promise<void>;
-  onError?: (fullName: string, message: string) => void;
+  /** Called before each page of a history walk. */
+  onHistoryPage?: (fullName: string, label: string, page: number) => void;
+  /**
+   * Called once per repository. `startedAt` is when reading began: anything
+   * updated after that may not have been seen, so it is the time to record.
+   */
+  onRepoDone?: (repoId: number, outcome: { startedAt: string; error: string | null }) => void | Promise<void>;
 }
 
 export async function syncPulse(options: SyncPulseOptions): Promise<void> {
-  const { client, db, repos, sinceIso, sinceIsoByRepo, signal } = options;
+  const { repos, signal } = options;
 
   // GraphQL is heavier per call than REST, so keep the fan-out modest.
   const concurrency = 4;
-  let cursor = 0;
+  let next = 0;
 
   const workers = Array.from({ length: Math.min(concurrency, repos.length) }, async () => {
     for (;;) {
       if (signal?.aborted) return;
-      const i = cursor++;
+      const i = next++;
       if (i >= repos.length) return;
-      const repo = repos[i];
-      try {
-        await syncRepoPulse(client, db, repo, sinceIsoByRepo?.get(repo.id) ?? sinceIso, signal);
-      } catch (err) {
-        if ((err as Error)?.name !== "AbortError") {
-          options.onError?.(repo.fullName, (err as Error)?.message ?? String(err));
-        }
-      } finally {
-        await options.onRepoDone?.(repo.fullName);
-      }
+      const startedAt = new Date().toISOString();
+      const error = await syncRepoPulse(options, repos[i], startedAt);
+      await options.onRepoDone?.(repos[i].id, { startedAt, error });
     }
   });
 
   await Promise.all(workers);
 }
 
-async function syncRepoPulse(
-  client: GitHubClient,
-  db: Database,
-  repo: PulseRepo,
-  sinceIso: string,
-  signal?: AbortSignal,
-): Promise<void> {
+/** Returns why the repository is unfinished, or null once both kinds are complete and current. */
+async function syncRepoPulse(options: SyncPulseOptions, repo: PulseRepo, startedAt: string): Promise<string | null> {
+  const { client, db, restart = false, signal, onHistoryPage } = options;
+  const read = <T extends { updatedAt: string }>(kind: PulseKind<T>) => {
+    const page = (field: OrderField, cursor: string | null) => fetchPage(client, repo, kind, field, cursor, signal);
+    return syncHistory<T>(
+      db,
+      {
+        repoId: repo.id,
+        table: kind.table,
+        columns: kind.columns,
+        values: kind.values,
+        readHistory: (cursor) => page("CREATED_AT", cursor),
+        // Ordered by last update, so the first older record is the end of what changed.
+        readUpdates: async (sinceIso, cursor) => {
+          const { nodes, next } = await page("UPDATED_AT", cursor);
+          return { nodes, next: nodes.some((node) => node.updatedAt < sinceIso) ? null : next };
+        },
+        isPlaceRefused: isInvalidCursor,
+        onStep: (step) => onHistoryPage?.(repo.fullName, kind.label, step),
+      },
+      startedAt,
+      restart,
+    );
+  };
   // These are independent cursor chains. Running both at once keeps the shared
-  // client busy without raising its global request-concurrency limit.
-  const [prRows, issueRows] = await Promise.all([
-    fetchPullRequests(client, repo, sinceIso, signal),
-    fetchIssues(client, repo, sinceIso, signal),
-  ]);
-  if (signal?.aborted) return;
-
-  // Serialised against the other concurrent repo writers; see ../db/index.ts.
-  await withWriteLock(async () => {
-    await bulkInsert(db, {
-      table: "pull_requests",
-      columns: [
-        "repo_id",
-        "number",
-        "author",
-        "title",
-        "state",
-        "created_at",
-        "merged_at",
-        "closed_at",
-        "additions",
-        "deletions",
-        "comments",
-        "reviews",
-      ],
-      conflictColumns: ["repo_id", "number"],
-      rows: prRows,
-    });
-
-    await bulkInsert(db, {
-      table: "issues",
-      columns: [
-        "repo_id",
-        "number",
-        "author",
-        "title",
-        "state",
-        "created_at",
-        "closed_at",
-        "comments",
-      ],
-      conflictColumns: ["repo_id", "number"],
-      rows: issueRows,
-    });
-  });
+  // client busy without raising its global request-concurrency limit, and one
+  // failing does not cost the other its progress.
+  const results = await Promise.allSettled([read(PULL_REQUESTS), read(ISSUES)]);
+  const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+  return failed ? ((failed.reason as Error)?.message ?? String(failed.reason)) : null;
 }
 
-async function fetchPullRequests(
+/** One page, and the cursor after it: null only when GitHub says there is nothing further. */
+async function fetchPage<T>(
   client: GitHubClient,
   repo: PulseRepo,
-  sinceIso: string,
+  kind: PulseKind<T>,
+  field: OrderField,
+  cursor: string | null,
   signal?: AbortSignal,
-): Promise<unknown[][]> {
-  const prRows: unknown[][] = [];
-
-  let cursor: string | null = null;
-  for (let page = 0; page < MAX_PAGES; page++) {
-    if (signal?.aborted) break;
-    const data: PrPage = await client.graphql<PrPage>(
-      PR_QUERY,
-      { owner: repo.owner, name: repo.name, cursor },
+): Promise<HistoryPage<T>> {
+  const ask = async (first: number) => {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const data = await client.graphql<{ repository: Record<string, Connection<T> | null> | null } | null>(
+      pageQuery(kind as PulseKind<never>),
+      { owner: repo.owner, name: repo.name, cursor, orderBy: { field, direction: "DESC" }, first },
       { signal },
     );
-    const conn: Connection<PrNode> | undefined = data.repository?.pullRequests;
-    if (!conn) break;
-
-    let reachedCutoff = false;
-    for (const pr of conn.nodes) {
-      if (pr.updatedAt < sinceIso) {
-        // Ordered by last update, so the first old record ends the walk. Keep it
-        // to make the cutoff inclusive and harmlessly overlap adjacent runs.
-        reachedCutoff = true;
-      }
-      prRows.push([
-        repo.id,
-        pr.number,
-        pr.author?.login ?? null,
-        pr.title,
-        pr.state,
-        pr.createdAt,
-        pr.mergedAt,
-        pr.closedAt,
-        pr.additions ?? 0,
-        pr.deletions ?? 0,
-        pr.comments?.totalCount ?? 0,
-        pr.reviews?.totalCount ?? 0,
-      ]);
+    return data?.repository?.[kind.connection];
+  };
+  let page: Connection<T> | null | undefined;
+  for (const first of PAGE_SIZES) {
+    try {
+      page = await ask(first);
+      break;
+    } catch (err) {
+      if (first === PAGE_SIZES[PAGE_SIZES.length - 1] || !isTimeout(err)) throw err;
     }
-    if (reachedCutoff || !conn.pageInfo.hasNextPage) break;
-    cursor = conn.pageInfo.endCursor;
   }
-
-  return prRows;
+  // The client lets NOT_FOUND and FORBIDDEN through as missing data. Taking that
+  // for an empty list would record a history nobody could read as complete.
+  if (!page) throw new GitHubError(`GitHub returned no ${kind.label} for ${repo.fullName}`, 404, "graphql");
+  const { hasNextPage, endCursor } = page.pageInfo;
+  if (hasNextPage && (!endCursor || endCursor === cursor)) {
+    throw new GitHubError(`GitHub stopped part way through the ${kind.label} of ${repo.fullName}`, 0, "graphql");
+  }
+  return { nodes: page.nodes.filter((node) => node != null), next: hasNextPage ? endCursor : null };
 }
 
-async function fetchIssues(
-  client: GitHubClient,
-  repo: PulseRepo,
-  sinceIso: string,
-  signal?: AbortSignal,
-): Promise<unknown[][]> {
-  const issueRows: unknown[][] = [];
-  let cursor: string | null = null;
-  for (let page = 0; page < MAX_PAGES; page++) {
-    if (signal?.aborted) break;
-    const data: IssuePage = await client.graphql<IssuePage>(
-      ISSUE_QUERY,
-      { owner: repo.owner, name: repo.name, cursor },
-      { signal },
-    );
-    const conn: Connection<IssueNode> | undefined = data.repository?.issues;
-    if (!conn) break;
+/** GitHub reports a query that ran too long as a 502 or 504, or as an error in a 200. */
+function isTimeout(err: unknown): boolean {
+  return err instanceof GitHubError && (err.status >= 500 || /timeout|timed? ?out|something went wrong/i.test(err.message));
+}
 
-    let reachedCutoff = false;
-    for (const issue of conn.nodes) {
-      if (issue.updatedAt < sinceIso) reachedCutoff = true;
-      issueRows.push([
-        repo.id,
-        issue.number,
-        issue.author?.login ?? null,
-        issue.title,
-        issue.state,
-        issue.createdAt,
-        issue.closedAt,
-        issue.comments?.totalCount ?? 0,
-      ]);
-    }
-    if (reachedCutoff || !conn.pageInfo.hasNextPage) break;
-    cursor = conn.pageInfo.endCursor;
-  }
-
-  return issueRows;
+function isInvalidCursor(err: unknown): boolean {
+  return err instanceof GitHubError && Array.isArray(err.body) &&
+    err.body.some((e: { type?: string }) => e?.type === "INVALID_CURSOR_ARGUMENTS");
 }

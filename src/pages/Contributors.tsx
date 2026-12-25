@@ -73,7 +73,7 @@ import {
 import { BySwitch, RepoMark, useBy, type By } from "../components/BySwitch";
 import { HideInactiveToggle, useHideInactive } from "../components/HideInactive";
 import { useLegendSelection } from "../components/legendSelection";
-import { CommitBackfillNotice } from "../components/CommitBackfillNotice";
+import { BackfillNotice } from "../components/BackfillNotice";
 import { PrOnlyNote, PrOnlyToggle } from "../components/PrOnlyFilter";
 import { PageShell } from "../components/PageShell";
 import { ColorModeControl } from "../components/ColorModeControl";
@@ -1312,7 +1312,7 @@ export function Contributors() {
     >
       <EntityColorScope refs={colorRefs}>
       <div className="flex flex-col gap-4">
-        <CommitBackfillNotice repoIds={scope.repoIds} />
+        <BackfillNotice repoIds={scope.repoIds} kinds={["commits"]} />
         <PrOnlyNote />
         <ChartCard
           title={`${metricLabel(metric)} over time`}

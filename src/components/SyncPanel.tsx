@@ -17,7 +17,7 @@ import {
   storeIncludeArchived,
   useSyncFailure,
 } from "../lib/state/syncRun";
-import { CommitBackfillNotice } from "./CommitBackfillNotice";
+import { BackfillNotice } from "./BackfillNotice";
 import { outstandingWork } from "../lib/db/queries";
 import { describeOrgs } from "../lib/auth";
 import { Button, Callout, Card, CardHeader, Checkbox, DataTable, OnlyButton, Spinner, full } from "./ui";
@@ -183,7 +183,7 @@ export function SyncPanel({ compact: compactView = false }: { compact?: boolean 
         </div>
       ) : null}
 
-      <CommitBackfillNotice repoIds={selectedRepoIds} />
+      <BackfillNotice repoIds={selectedRepoIds} />
 
       {!syncing && work.data && !work.data.resumable && work.data.complete > 0 ? (
         <p className="mb-3 text-[12px] text-ink-secondary">
@@ -204,6 +204,10 @@ export function SyncPanel({ compact: compactView = false }: { compact?: boolean 
         <>
           <div className="mt-3 border-t border-hairline pt-3">
             <p className="mb-2 text-[12px] font-medium text-ink">What to sync</p>
+            <p className="mb-3 text-[11px] leading-relaxed text-ink-muted">
+              Daily commits, pull requests &amp; issues and Actions runs read their whole history
+              once, then only what changed. Actions runs can take a while the first time.
+            </p>
             <p className="mb-3 text-[11px] leading-relaxed text-ink-muted">
               Line ownership saves each repository’s commit and surviving-line attribution.
               The first sync downloads full Git history; later syncs fetch new history and

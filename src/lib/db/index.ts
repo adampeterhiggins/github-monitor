@@ -25,6 +25,9 @@ export async function getDb(): Promise<Database> {
   return dbPromise;
 }
 
+/** Why such a history is pending, in the lists of unfinished work. */
+export const HISTORY_UNFINISHED = "Older history not read yet; sync to continue";
+
 type Executor = Pick<Database, "execute" | "select">;
 
 async function hasColumn(db: Executor, table: string, column: string): Promise<boolean> {
@@ -86,6 +89,18 @@ const MIGRATIONS: ReadonlyArray<{ version: number; run: (db: Executor) => Promis
     run: async (db) => {
       await addColumn(db, "commit_log", "additions", "INTEGER");
       await addColumn(db, "commit_log", "deletions", "INTEGER");
+    },
+  },
+  {
+    // Pull requests, issues and Actions runs used to stop at a year, or at 2,000
+    // or 300 records, and still be recorded as finished. Nothing stored says which
+    // repositories that cut short, so all of them are unfinished until
+    // history_state says otherwise.
+    version: 12,
+    run: async (db) => {
+      await db.execute(
+        "UPDATE sync_state SET status = 'pending', error = $1 WHERE endpoint IN ('pulse', 'actions') AND status IN ('ok', 'empty')",
+        [HISTORY_UNFINISHED]);
     },
   },
 ];
@@ -375,9 +390,10 @@ export async function recordSync(
   repoId: number,
   endpoint: string,
   status: SyncStatus,
-  extra: { etag?: string | null; error?: string | null } = {},
+  /** `at` is when fetching began, for data the next sync asks for by date. Defaults to now. */
+  extra: { etag?: string | null; error?: string | null; at?: string } = {},
 ): Promise<void> {
-  const now = new Date().toISOString();
+  const now = extra.at ?? new Date().toISOString();
   await db.execute(
     `INSERT INTO sync_state (repo_id, endpoint, status, etag, last_ok_at, last_attempt_at, attempts, error)
      VALUES ($1, $2, $3, $4, $5, $6, 1, $7)
@@ -442,6 +458,7 @@ export async function clearAnalytics(db: Database): Promise<void> {
     "workflow_runs",
     "pull_requests",
     "issues",
+    "history_state",
     "sync_state",
   ];
   await withWriteLock(async () => {
