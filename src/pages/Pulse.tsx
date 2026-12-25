@@ -15,7 +15,7 @@ import { PageShell } from "../components/PageShell";
 import { DailyLines, MergeScatter, RankedBars, StatusBar } from "../components/charts";
 import { ReadingChart, ReadingOptions, useReading } from "../components/ReadingChart";
 import { denseDays } from "../lib/agg/reading";
-import { Callout, Card, CardHeader, ChartCard, DataTable, StatTile, full } from "../components/ui";
+import { Callout, Card, CardHeader, ChartCard, DataTable, SaveChartButton, StatTile, full } from "../components/ui";
 
 const PR_SERIES = [
   { key: "opened", label: "Opened", slot: 0 },
@@ -256,6 +256,7 @@ export function Pulse() {
             <CardHeader
               title="Pull request outcomes"
               subtitle="Everything opened in the period, by where it ended up"
+              actions={<SaveChartButton />}
             />
             <div className="mb-4">
               <StatusBar

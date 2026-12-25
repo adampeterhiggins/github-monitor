@@ -26,6 +26,7 @@ fn run(context: tauri::Context) {
             line_ownership::cancel_line_ownership,
             line_ownership::line_ownership_breakdown,
             save_file::save_text_file,
+            save_file::save_png_file,
             backup::backup_export_path,
             backup::save_backup,
             backup::open_backup,
@@ -46,7 +47,7 @@ fn run(context: tauri::Context) {
             Ok(())
         })
         .plugin(tauri_plugin_opener::init())
-        // Used only from Rust, by save_text_file: the page never chooses a path.
+        // Used only from Rust, by save_file: the page never chooses a path.
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_store::Builder::new().build())

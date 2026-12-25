@@ -78,7 +78,7 @@ fn dispatch(identifier: &str, version: &str, args: &[String]) -> Result<(), Stri
             params.insert(key.into(), text.into());
         }
     }
-    if matches!(tool.name.as_str(), "backup" | "restore") {
+    if matches!(tool.name.as_str(), "backup" | "restore" | "save_chart") {
         // The app has its own working directory.
         if let Some(file) = params.get("file").and_then(Value::as_str) {
             let file = std::path::absolute(file).map_err(|e| e.to_string())?;
@@ -224,6 +224,7 @@ fn help(tools: &[Tool]) -> String {
          github-monitor page contributors --repos 'my-org/api-*' --exclude-bots\n  \
          github-monitor query \"SELECT full_name, pushed_at FROM repos WHERE archived = 0 LIMIT 5\"\n  \
          github-monitor screenshot pulse --out pulse.png\n  \
+         github-monitor save-chart pulse \"Most active authors\" authors.png\n  \
          github-monitor set appearance dark",
     );
     out

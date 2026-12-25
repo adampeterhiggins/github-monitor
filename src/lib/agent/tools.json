@@ -279,6 +279,60 @@
     }
   },
   {
+    "name": "save_chart",
+    "command": "save-chart",
+    "positional": [
+      "page",
+      "chart",
+      "file"
+    ],
+    "title": "Save a chart as an image",
+    "description": "Save one chart, as the app draws it with its title and legend, to a PNG file. It shows the app's current filters and chart settings, so change those first. Without a chart, lists the charts on the page. A page other than the one showing opens in the user's window.",
+    "readOnly": false,
+    "destructive": true,
+    "input": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "string",
+          "enum": [
+            "pulse",
+            "contributors",
+            "community",
+            "traffic",
+            "commits",
+            "code-frequency",
+            "punch-card",
+            "dependencies",
+            "network",
+            "forks",
+            "actions-usage",
+            "actions-performance",
+            "ownership",
+            "line-ownership",
+            "people",
+            "roster",
+            "scorecard"
+          ],
+          "description": "The page the chart is on. Left out: the page showing now."
+        },
+        "chart": {
+          "type": "string",
+          "description": "The chart's title, or a part only it has. On Contributors and Line ownership each person or repository card is a chart too, by its name."
+        },
+        "file": {
+          "type": "string",
+          "description": "Where to save it: a full path ending in .png, in a folder that exists."
+        },
+        "overwrite": {
+          "type": "boolean",
+          "description": "Replace the file if it is already there."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "open_page",
     "command": "open",
     "positional": [

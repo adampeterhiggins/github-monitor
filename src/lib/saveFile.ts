@@ -15,8 +15,7 @@ export interface SaveFileOptions {
  * falls back to a browser download and resolves to the suggested name.
  */
 export async function saveTextFile(options: SaveFileOptions): Promise<string | null> {
-  const native = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-  if (native) {
+  if (native()) {
     return invoke<string | null>("save_text_file", {
       defaultName: options.name,
       contents: options.contents,
@@ -24,15 +23,27 @@ export async function saveTextFile(options: SaveFileOptions): Promise<string | n
       extensions: options.filter.extensions,
     });
   }
-  const url = URL.createObjectURL(new Blob([options.contents], { type: options.mime }));
+  return download(options.name, new Blob([options.contents], { type: options.mime }));
+}
+
+/** The same for a picture, given as base64. */
+export async function savePng(name: string, png: string): Promise<string | null> {
+  if (native()) return invoke<string | null>("save_png_file", { defaultName: name, png });
+  return download(name, new Blob([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], { type: "image/png" }));
+}
+
+const native = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+function download(name: string, contents: Blob): string {
+  const url = URL.createObjectURL(contents);
   const link = document.createElement("a");
   link.href = url;
-  link.download = options.name;
+  link.download = name;
   document.body.appendChild(link);
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
-  return options.name;
+  return name;
 }
 
 export const JSON_FILE = { filter: { name: "JSON", extensions: ["json"] }, mime: "application/json" } as const;

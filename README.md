@@ -139,6 +139,8 @@ github-monitor page scorecard --period 3m   # any page's numbers, as JSON
 github-monitor page contributors --repos 'my-org/api-*' --exclude-bots
 github-monitor query "SELECT full_name, pushed_at FROM repos LIMIT 5"
 github-monitor screenshot pulse --out pulse.png
+github-monitor save-chart pulse             # the charts on a page
+github-monitor save-chart pulse "Most active authors" authors.png
 github-monitor filter --period 6m --people me
 github-monitor settings contributors        # settings, their values and choices
 github-monitor set contributors.shape line  # change one; prints what it was before
@@ -152,8 +154,8 @@ argument checks all read.
 
 Commands talk to the running app, and start it in the background if it isn't
 running. `page` applies the app's own filters unless given others, and passing some
-never changes what you see; `open`, `filter` and `screenshot <page>` do move the
-window. All of it works while the window is hidden or covered, which is why
+never changes what you see; `open`, `filter`, `screenshot <page>` and
+`save-chart <page>` do move the window. All of it works while the window is hidden or covered, which is why
 `tauri.conf.json` turns off `backgroundThrottling`: WebKit otherwise suspends a hidden
 page, sometimes halfway through an answer. Repositories and people can be named, matched with `*`, or taken from a
 saved selection (`saved:<name>`); `me` is your own login and `all` clears a filter.
@@ -783,6 +785,12 @@ renderer per page view would be needlessly slow. Weekly rows where every measure
 zero are dropped on write, since GitHub pads its series with empty weeks.
 
 ### Charts
+
+**Saving one.** The arrow at the top of a chart's card saves it as a PNG, at twice its
+size on screen, with its title and legend and without its controls. An expanded chart
+saves at its expanded size. `src/lib/chartImage.ts` draws a copy of the card rather than
+photographing the window, so a chart scrolled partly out of view comes out whole. Agents
+use the same code through `save-chart`.
 
 Colors come from palettes validated with a CVD/contrast checker rather than picked by
 eye, and there are two. Fixed measures (opened and merged, views and clones) use eight

@@ -90,6 +90,7 @@ import {
   DropdownRow,
   EmptyState,
   ExpandButton,
+  SaveChartButton,
   FilterPopover,
   LabeledControl,
   MenuButton,
@@ -1840,6 +1841,7 @@ const CardView = memo(function CardView({
           </div>
         </div>
 
+        <SaveChartButton name={card.name} />
         <ExpandButton onClick={() => setExpanded(true)} label={`Expand ${card.name}`} />
 
         {menu}

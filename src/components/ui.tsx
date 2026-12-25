@@ -9,6 +9,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { CHART_MARK, captureChart, cardOf, chartFileName } from "../lib/chartImage";
+import { savePng } from "../lib/saveFile";
 
 /* ── Formatting ─────────────────────────────────────────────────────────── */
 
@@ -77,12 +79,12 @@ export function CardHeader({
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="truncate text-[15px] font-semibold leading-tight text-ink">{title}</h2>
           {titleAfter ? (
-            <div className="flex shrink-0 items-center gap-1">{titleAfter}</div>
+            <div data-controls className="flex shrink-0 items-center gap-1">{titleAfter}</div>
           ) : null}
         </div>
         {subtitle ? <p className="mt-0.5 text-[12px] text-ink-secondary">{subtitle}</p> : null}
       </div>
-      {actions ? <div className="flex shrink-0 items-center gap-1.5">{actions}</div> : null}
+      {actions ? <div data-controls className="flex shrink-0 items-center gap-1.5">{actions}</div> : null}
     </header>
   );
 }
@@ -931,7 +933,7 @@ export function MenuButton({
   const ref = useDismissable(open, close);
 
   return (
-    <div className="relative" ref={ref}>
+    <div className="relative" ref={ref} data-chrome>
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -1029,7 +1031,7 @@ export function WhenVisible({
     observer.observe(el);
     return () => observer.disconnect();
   }, [el, seen, margin]);
-  return seen ? <>{children}</> : <div ref={setEl} style={{ height }} />;
+  return seen ? <>{children}</> : <div ref={setEl} data-pending style={{ height }} />;
 }
 
 /**
@@ -1059,6 +1061,7 @@ export function ExpandButton({
       onClick={onClick}
       aria-label={label}
       title={label}
+      data-chrome
       className={clsx(
         "flex h-7 w-7 shrink-0 items-center justify-center rounded-md",
         "text-ink-secondary hover:bg-wash hover:text-ink",
@@ -1074,6 +1077,64 @@ export function ExpandButton({
         </g>
       </svg>
     </button>
+  );
+}
+
+/**
+ * Saves the card it is on as a picture. It is also what marks the card as a chart
+ * that agents can save: see lib/chartImage.ts.
+ */
+export function SaveChartButton({
+  name,
+}: {
+  /** What the chart is called. Left out: the card's heading. */
+  name?: string;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const clear = useCallback(() => setError(null), []);
+  const ref = useDismissable(error != null, clear);
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const image = await captureChart(cardOf(ref.current!));
+      await savePng(chartFileName(image.name), image.png);
+    } catch (err) {
+      setError((err as Error)?.message ?? String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const label = name ? `Save ${name} as an image` : "Save as an image";
+  return (
+    <div className="relative" ref={ref} data-chrome {...{ [CHART_MARK]: name ?? "" }}>
+      <button
+        type="button"
+        onClick={() => void save()}
+        disabled={busy}
+        aria-label={label}
+        title={label}
+        className={clsx(
+          "flex h-7 w-7 shrink-0 items-center justify-center rounded-md",
+          "text-ink-secondary hover:bg-wash hover:text-ink disabled:opacity-50",
+          "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+        )}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+          <g fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M12 3v12" />
+            <path d="M7 10l5 5 5-5" />
+            <path d="M4 20h16" />
+          </g>
+        </svg>
+      </button>
+      {error ? (
+        <div role="alert" className={clsx(PANEL, "right-0 w-64 p-2.5 text-[12px] text-critical")}>
+          Could not save the chart: {error}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -1150,6 +1211,7 @@ export function Modal({
             actions={
               <>
                 {actions}
+                <SaveChartButton />
                 <Button variant="ghost" onClick={onClose} title="Close (Esc)">
                   Close
                 </Button>
@@ -1228,6 +1290,7 @@ export function ChartCard({
           actions={
             <>
               {controls}
+              <SaveChartButton />
               <ExpandButton onClick={() => setExpanded(true)} />
             </>
           }

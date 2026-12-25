@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import type Database from "@tauri-apps/plugin-sql";
 import { isBot } from "../bots";
+import { captureChart, chartCards, pickChart } from "../chartImage";
 import { NO_CONTRIBUTORS } from "../contributorSelection";
 import { dayKey, WEEK_SECONDS } from "../agg/weeks";
 import { commitLogBackfillRepoIds, listContributors, listSavedFilters, syncProblems } from "../db/queries";
@@ -277,6 +278,35 @@ async function prepareScreenshot(params: { page?: string; at?: string }) {
   };
 }
 
+/** Have a card draw what it leaves until it is scrolled near, then put the page back where it was. */
+async function drawAll(card: HTMLElement) {
+  if (!card.querySelector("[data-pending]")) return;
+  const scroller = card.closest<HTMLElement>(".overflow-y-auto");
+  const at = scroller?.scrollTop ?? 0;
+  card.scrollIntoView({ block: "center", behavior: "instant" });
+  for (let i = 0; i < 50 && card.querySelector("[data-pending]"); i++) await sleep(100);
+  await settled();
+  if (scroller) scroller.scrollTop = at;
+}
+
+/** The app's side of `save_chart`: the charts on a page, or one of them drawn. The app writes the file. */
+async function prepareChart(params: { page?: string; chart?: string }) {
+  ready();
+  if (params.page != null) showPage(params.page);
+  await settled();
+  const { page } = useNav.getState();
+  if (page === "settings") throw new Error("The app is showing Settings, which has no charts. Pass a page.");
+  const charts = chartCards(mainElement() ?? document);
+  const names = charts.map((c) => c.name);
+  if (params.chart == null) return { page, charts: names };
+  const { card } = charts[pickChart(names, params.chart)];
+  await drawAll(card);
+  // Charts measure themselves before they draw.
+  await finishAnimations();
+  const { name, ...image } = await captureChart(card);
+  return { page, chart: name, ...image };
+}
+
 async function changeSettingAndSettle(params: Parameters<typeof changeSetting>[0]) {
   ready();
   const changed = await changeSetting(params);
@@ -336,6 +366,7 @@ export const HANDLERS: Record<string, (params: any) => unknown> = {
   read_screen: readScreen,
   open_page: openPage,
   prepare_screenshot: prepareScreenshot,
+  prepare_chart: prepareChart,
   set_filters: setFilters,
   read_settings: (params) => (ready(), readSettings(params)),
   change_setting: changeSettingAndSettle,

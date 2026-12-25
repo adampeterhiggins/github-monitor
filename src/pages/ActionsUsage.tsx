@@ -11,6 +11,7 @@ import {
   Card,
   CardHeader,
   ChartCard,
+  SaveChartButton,
   DataTable,
   StatTile,
   formatDuration,
@@ -98,7 +99,7 @@ export function ActionsUsage() {
         </div>
 
         <Card>
-          <CardHeader title="Run outcomes" subtitle="Every run created in the selected period" />
+          <CardHeader title="Run outcomes" subtitle="Every run created in the selected period" actions={<SaveChartButton />} />
           <StatusBar
             total={s?.runs ?? 0}
             segments={[

@@ -1,5 +1,6 @@
 //! The app's side of the socket.
 use super::{connect, screenshot, socket_path, sql, Request, Response};
+use crate::save_file::ChartFile;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -171,6 +172,12 @@ fn handle(app: &AppHandle, Request { method, params }: Request) -> Result<Value,
             shot["showing"] = shown["showing"].clone();
             Ok(shot)
         }
+        // Without a chart, the page lists what there is.
+        "save_chart" if params.get("chart").is_some_and(|c| !c.is_null()) => {
+            let file = ChartFile::from_params(&params)?;
+            file.save(ask_page(app, "prepare_chart", params)?)
+        }
+        "save_chart" => ask_page(app, "prepare_chart", params),
         "backup" => {
             // The page writes the snapshot to a staging file and never learns where it goes.
             let file = PathBuf::from(params.get("file").and_then(Value::as_str).unwrap_or_default());
