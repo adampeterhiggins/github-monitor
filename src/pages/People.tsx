@@ -24,7 +24,7 @@ import { useApp } from "../lib/state/app";
 import { PageShell } from "../components/PageShell";
 import { BySwitch, RepoMark, useBy, type By } from "../components/BySwitch";
 import { HideInactiveToggle, useHideInactive } from "../components/HideInactive";
-import { CommitBackfillNotice } from "../components/CommitBackfillNotice";
+import { BackfillNotice } from "../components/BackfillNotice";
 import { PrOnlyNote, PrOnlyToggle } from "../components/PrOnlyFilter";
 import { RankedBars, WeeklyColumns } from "../components/charts";
 import { ReadingChart, ReadingOptions, useReading } from "../components/ReadingChart";
@@ -256,7 +256,7 @@ export function People() {
       userFilter="full"
       filterExtra={<PrOnlyToggle />}
     >
-      {prOnly ? <CommitBackfillNotice repoIds={scope.repoIds} /> : null}
+      <BackfillNotice repoIds={scope.repoIds} kinds={prOnly ? ["commits", "pulse"] : ["pulse"]} />
       <PrOnlyNote
         className="mb-3"
         extra="Merge times and PR counts are unchanged: they already describe pull requests."

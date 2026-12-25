@@ -11,6 +11,7 @@ import {
 } from "../lib/db/queries";
 import { PERIODS, formatDate } from "../lib/agg/weeks";
 import { useApp } from "../lib/state/app";
+import { BackfillNotice } from "../components/BackfillNotice";
 import { PageShell } from "../components/PageShell";
 import { DailyLines, MergeScatter, RankedBars, StatusBar } from "../components/charts";
 import { ReadingChart, ReadingOptions, useReading } from "../components/ReadingChart";
@@ -169,6 +170,7 @@ export function Pulse() {
       } — ${periodLabel.toLowerCase()}`}
       userFilter="full"
     >
+      <BackfillNotice repoIds={scope.repoIds} kinds={["pulse"]} />
       <div className="flex flex-col gap-4">
         <Callout>
           GitHub has no Pulse API, so this page is derived from pull requests, issues and commit

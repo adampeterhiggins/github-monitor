@@ -5,7 +5,7 @@ import { isBot } from "../bots";
 import { captureChart, chartCards, pickChart } from "../chartImage";
 import { NO_CONTRIBUTORS } from "../contributorSelection";
 import { dayKey, WEEK_SECONDS } from "../agg/weeks";
-import { commitLogBackfillRepoIds, listContributors, listSavedFilters, syncProblems } from "../db/queries";
+import { commitLogBackfillRepoIds, listContributors, listSavedFilters, pulseBackfillRepoIds, syncProblems } from "../db/queries";
 import { cancelSync, type SyncMode } from "../ingest/sync";
 import { queryClient } from "../queryClient";
 import { buildScope, orgVisibleRepos, scopedRepoIds } from "../scope";
@@ -38,6 +38,7 @@ const DATABASE_NOTES = [
   "Logins can differ in case between tables: compare LOWER(login).",
   "commit_log has one row per credited account, so count DISTINCT sha for commits. contributor_weeks is per person, repository and week.",
   "sync_state says how each kind of data last fared for each repository.",
+  "pull_requests and issues go back to the first one only where pulse_history has complete = 1 for that repository and kind; elsewhere older ones are missing.",
 ];
 
 async function logins(db: Database, params: ScopeParams, current: string[]): Promise<string[]> {
@@ -92,9 +93,11 @@ async function status() {
   const { db, app } = ready();
   const scope = await scopeFor(db, {});
   const nav = useNav.getState();
-  const [version, problems, people] = await Promise.all([
+  const [version, problems, commitGaps, pulseGaps, people] = await Promise.all([
     getVersion(),
     syncProblems(db),
+    commitLogBackfillRepoIds(db, app.selectedRepoIds),
+    pulseBackfillRepoIds(db, app.selectedRepoIds),
     listContributors(db, app.repos.map((r) => r.id)),
   ]);
   return {
@@ -113,6 +116,8 @@ async function status() {
         : {}),
       ...(useSyncFailure.getState().failure ? { failed: useSyncFailure.getState().failure } : {}),
       unfinishedItems: problems.length,
+      // Selected repositories whose older data is missing. A sync that names them fills it in, archived or not.
+      incompleteHistory: { dailyCommits: commitGaps.length, pullRequestsAndIssues: pulseGaps.length },
     },
   };
 }
@@ -131,6 +136,10 @@ async function readPage(params: ScopeParams & { page?: string; limit?: number })
   if (prOnly) {
     const behind = await commitLogBackfillRepoIds(db, scope.repoIds);
     if (behind.length) notes.push(`${behind.length} of these repositories have no complete daily log yet, so PR-only counts miss some of their commits.`);
+  }
+  if (["pulse", "people", "scorecard"].includes(params.page ?? "")) {
+    const behind = await pulseBackfillRepoIds(db, scope.repoIds);
+    if (behind.length) notes.push(`${behind.length} of these repositories are missing older pull requests and issues, so counts for earlier periods are too low. Syncing them fills the gap.`);
   }
   return {
     page: params.page,

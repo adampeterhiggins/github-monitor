@@ -11,6 +11,7 @@ import {
 import { concentration } from "../lib/agg/concentration";
 import { PERIODS, formatDate } from "../lib/agg/weeks";
 import { useApp } from "../lib/state/app";
+import { BackfillNotice } from "../components/BackfillNotice";
 import { PageShell } from "../components/PageShell";
 import { Callout, Card, CardHeader, DataTable, StatTile, full } from "../components/ui";
 
@@ -141,6 +142,7 @@ export function Scorecard() {
       } — ${periodLabel.toLowerCase()}`}
       userFilter="none"
     >
+      <BackfillNotice repoIds={scope.repoIds} kinds={["pulse"]} />
       <Callout>
         One row per repository, joining signals that live on different pages:
         commit concentration, community health, open Dependabot alerts, open

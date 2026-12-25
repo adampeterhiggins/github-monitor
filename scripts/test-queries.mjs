@@ -621,10 +621,10 @@ T(
         };
       },
     },
-    db: { execute: async () => ({ rowsAffected: 0 }) },
+    db: { execute: async () => ({ rowsAffected: 0 }), select: async () => [] },
     repos: [{ id: 1, owner: "o", name: "a", fullName: "o/a" }],
-    sinceIso: "2026-01-01T00:00:00Z",
   });
+  await new Promise((resolve) => setTimeout(resolve, 0));
   T(
     "Pulse starts PR and issue pagination concurrently",
     started.includes("prs") && started.includes("issues"),
@@ -2578,6 +2578,225 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
     missing = err instanceof GitHubError;
   }
   T("an unreadable repository fails instead of wiping the log", missing);
+  delete globalThis.__ghFetch;
+}
+
+/* ── Complete pull request and issue history ───────────────────────────────── */
+
+/*
+ * Whole syncs against a fake GitHub that pages the way the real one does: a
+ * cursor names a record's place in the requested order, not an offset, so what
+ * changes between two pages moves exactly as it would.
+ */
+{
+  const dbIndex = await bundle("src/lib/db/index.ts", "pulse-db.cjs");
+  const DAY = 86_400_000;
+  const iso = (ms) => `${new Date(ms).toISOString().slice(0, 19)}Z`;
+  const daysAgo = (days) => iso(Date.now() - days * DAY);
+
+  /** `count` records, the newest `newest` days old and each `step` days older than the last. */
+  const history = (count, { newest = 1, step = 0.01 } = {}) =>
+    Array.from({ length: count }, (_, i) => ({
+      number: count - i, title: "before", state: "OPEN", author: { login: "ada" },
+      createdAt: daysAgo(newest + i * step), updatedAt: daysAgo(newest + i * step), mergedAt: null, closedAt: null,
+      additions: 1, deletions: 1, comments: { totalCount: 0 }, reviews: { totalCount: 0 },
+    }));
+
+  async function world(repos, { previous } = {}) {
+    const raw = new DatabaseSync(":memory:");
+    const adapter = {
+      select: async (sql, params = []) => raw.prepare(sql).all(named(params)),
+      execute: async (sql, params = []) => {
+        raw.prepare(sql).run(named(params));
+        return { rowsAffected: 0 };
+      },
+    };
+    await dbIndex.migrate(adapter);
+    const list = Object.entries(repos).map(([name, repo], i) => ({ id: i + 1, name, prs: [], issues: [], ...repo }));
+    for (const repo of list) {
+      raw.prepare("INSERT INTO repos (id, owner, name, full_name, archived) VALUES (?, 'o', ?, ?, ?)")
+        .run(repo.id, repo.name, `o/${repo.name}`, Number(repo.archived ?? false));
+    }
+    if (previous) {
+      // As the last version left it: finished, whatever it had missed.
+      raw.exec("DROP TABLE pulse_history");
+      raw.exec("UPDATE meta SET value = '11' WHERE key = 'schema_version'");
+      for (const repo of list) {
+        raw.prepare("INSERT INTO sync_state (repo_id, endpoint, status, last_ok_at, last_attempt_at) VALUES (?, 'pulse', 'ok', ?, ?)")
+          .run(repo.id, previous, previous);
+      }
+      await dbIndex.migrate(adapter);
+    }
+
+    const self = { raw, db: adapter, list, requests: [], onRequest: null };
+    const reply = (body) => new Response(JSON.stringify(body), { status: 200 });
+    self.sync = (options = {}) => {
+      self.requests = [];
+      globalThis.__ghFetch = async (url, init) => {
+        if (String(url).includes("/orgs/o/repos")) {
+          return reply(list.map((repo) => ({
+            id: repo.id, name: repo.name, full_name: `o/${repo.name}`, owner: { login: "o" }, size: 1,
+            pushed_at: daysAgo(900), updated_at: daysAgo(900), created_at: daysAgo(3000), archived: repo.archived === true,
+          })));
+        }
+        const { query, variables } = JSON.parse(init.body);
+        const connection = query.includes("pullRequests") ? "pullRequests" : "issues";
+        const request = { repo: variables.name, connection, cursor: variables.cursor, order: variables.orderBy.field, first: variables.first };
+        self.requests.push(request);
+        const answer = await self.onRequest?.(request);
+        if (answer) return reply(answer);
+        const by = request.order === "CREATED_AT" ? "createdAt" : "updatedAt";
+        const repo = list.find((r) => r.name === variables.name);
+        const key = (node) => `${node[by]}#${String(node.number).padStart(9, "0")}`;
+        const sorted = repo[connection === "issues" ? "issues" : "prs"].slice().sort((a, b) => (key(a) < key(b) ? 1 : -1));
+        const rest = variables.cursor ? sorted.filter((node) => key(node) < variables.cursor) : sorted;
+        const nodes = rest.slice(0, variables.first);
+        return reply({ data: { repository: { [connection]: {
+          pageInfo: { hasNextPage: rest.length > variables.first, endCursor: nodes.length ? key(nodes.at(-1)) : null }, nodes,
+        } } } });
+      };
+      return sync.runSync({ db: adapter, token: "t", orgs: ["o"], endpoints: ["pulse"], repoIds: list.map((r) => r.id), ...options });
+    };
+    self.count = (table, id = 1) => raw.prepare(`SELECT count(*) n FROM ${table} WHERE repo_id = ?`).get(id).n;
+    self.state = (id = 1) => raw.prepare("SELECT * FROM sync_state WHERE repo_id = ? AND endpoint = 'pulse'").get(id);
+    self.kind = (kind, id = 1) => raw.prepare("SELECT * FROM pulse_history WHERE repo_id = ? AND kind = ?").get(id, kind);
+    self.title = (number) => raw.prepare("SELECT title FROM pull_requests WHERE repo_id = 1 AND number = ?").get(number)?.title;
+    self.incomplete = () => q.pulseBackfillRepoIds(adapter, list.map((r) => r.id));
+    return self;
+  }
+
+  /** Cancel the sync when this many pages of pull requests have been asked for. */
+  const cancelAt = (w, pages, controller) => {
+    let seen = 0;
+    w.onRequest = ({ connection }) => {
+      if (connection === "pullRequests" && ++seen === pages) controller.abort();
+      return controller.signal.aborted ? new Promise((_, reject) => reject(new DOMException("Aborted", "AbortError"))) : null;
+    };
+  };
+
+  {
+    const w = await world({ a: { prs: history(2_350), issues: history(2_110, { newest: 400, step: 1 }) } });
+    await w.sync();
+    T("a first sync reads more than 20 pages of pull requests", w.count("pull_requests") === 2_350);
+    T("a first sync reads issues older than a year, past 20 pages", w.count("issues") === 2_110);
+    T("a finished history is recorded as complete", w.state().status === "ok" && (await w.incomplete()).length === 0);
+
+    await w.sync();
+    T("the next sync reads one page of each", w.requests.length === 2 && w.requests.every((r) => r.order === "UPDATED_AT"));
+
+    w.raw.exec("DELETE FROM pull_requests WHERE number <= 500");
+    await w.sync({ mode: "full" });
+    T("a full re-sync reads the whole history again", w.count("pull_requests") === 2_350);
+
+    for (const pr of w.list[0].prs) pr.updatedAt = daysAgo(0);
+    w.list[0].prs.forEach((pr) => { pr.title = "after"; });
+    await w.sync();
+    T("an incremental sync has no page cap either",
+      w.raw.prepare("SELECT count(*) n FROM pull_requests WHERE title = 'after'").get().n === 2_350);
+  }
+
+  {
+    const last = new Date(Date.now() - 3_600_000).toISOString();
+    const old = { prs: history(730, { newest: 800, step: 1 }) };
+    const w = await world({ live: old, archived: { ...old, archived: true } }, { previous: last });
+    T("an existing database marked ok is recognised as incomplete", (await w.incomplete()).join() === "1,2");
+    T("the upgrade lists it with the unfinished data and keeps its checkpoint",
+      (await q.syncProblems(w.db)).length === 2 && w.state().status === "pending" && w.state().last_ok_at === last);
+    T("the upgrade makes it resumable", (await q.outstandingWork(w.db, [1, 2], ["pulse"])).pending === 2);
+    await w.sync();
+    T("an ordinary sync fills both in, archived or not",
+      w.count("pull_requests", 1) === 730 && w.count("pull_requests", 2) === 730 && (await w.incomplete()).length === 0);
+    await w.sync();
+    T("a finished archived repository is then left alone", w.requests.every((r) => r.repo === "live"), JSON.stringify(w.requests));
+  }
+
+  {
+    const w = await world({ a: { prs: history(730, { newest: 800, step: 1 }), archived: true }, b: { prs: history(5) } },
+      { previous: new Date().toISOString() });
+    await w.sync({ backfill: ["pulse"], repoIds: [1], includeArchived: true });
+    T("a backfill fills in an archived repository", w.count("pull_requests", 1) === 730);
+    await w.sync({ backfill: ["pulse"] });
+    T("another backfill reads only what is still missing",
+      w.requests.length === 2 && w.requests.every((r) => r.repo === "b") && (await w.incomplete()).length === 0);
+  }
+
+  {
+    const w = await world({ a: { prs: history(950), issues: history(3) } });
+    const controller = new AbortController();
+    cancelAt(w, 5, controller);
+    await w.sync({ signal: controller.signal });
+    T("a cancelled walk keeps the pages it read", w.count("pull_requests") === 400);
+    T("a cancelled walk is not complete",
+      w.kind("pull_requests").complete === 0 && w.state().status === "pending" && (await w.incomplete()).join() === "1");
+    T("a kind that did finish stays finished", w.kind("issues").complete === 1);
+
+    // An hour passes. One record already read changes, one not yet read does, and one is new.
+    w.raw.exec(`UPDATE pulse_history SET synced_at = '${new Date(Date.now() - 3_600_000).toISOString()}'`);
+    const { prs } = w.list[0];
+    for (const number of [940, 10]) Object.assign(prs.find((pr) => pr.number === number), { title: "after", updatedAt: daysAgo(0.02) });
+    prs.push({ ...prs[0], number: 951, title: "after", createdAt: daysAgo(0.02), updatedAt: daysAgo(0.02) });
+    w.onRequest = null;
+    await w.sync();
+    const walked = w.requests.filter((r) => r.connection === "pullRequests" && r.order === "CREATED_AT");
+    T("the next sync continues the walk instead of repeating it", walked.length === 6 && walked[0].cursor != null, `${walked.length} pages`);
+    T("a continued walk ends complete", w.count("pull_requests") === 951 && w.state().status === "ok" && (await w.incomplete()).length === 0);
+    T("nothing that changed in between is lost", [940, 10, 951].every((number) => w.title(number) === "after"));
+  }
+
+  {
+    // Updated while the walk is on a later page: too late for this sync, so the next must ask for it.
+    const w = await world({ a: { prs: history(450) } });
+    let seen = 0;
+    let changedAt;
+    w.onRequest = ({ connection }) => {
+      if (connection !== "pullRequests" || ++seen !== 3) return null;
+      changedAt = Date.now();
+      Object.assign(w.list[0].prs[0], { title: "after", updatedAt: iso(changedAt) });
+      return null;
+    };
+    await w.sync();
+    T("the checkpoint is when reading began, not when it ended",
+      Date.parse(w.state().last_ok_at) <= changedAt && Date.parse(w.kind("pull_requests").synced_at) <= changedAt);
+    w.onRequest = null;
+    await w.sync();
+    T("what changed during a walk arrives with the next sync", w.title(450) === "after");
+  }
+
+  {
+    const w = await world({ a: { prs: history(450) } });
+    const fail = (matches, answer) => { w.onRequest = (r) => (r.connection === "pullRequests" && matches(r) ? answer : null); };
+    fail((r) => r.cursor != null, { data: null, errors: [{ message: "timeout" }] });
+    const failed = await w.sync();
+    T("a failed walk is an error, not complete",
+      failed.errors.length === 1 && w.state().status === "error" && w.state().error.includes("timeout") && (await w.incomplete()).join() === "1");
+    fail(() => true, { data: { repository: null }, errors: [{ type: "NOT_FOUND", message: "gone" }] });
+    await w.sync();
+    T("a repository GitHub will not show is not complete", w.state().status === "error" && (await w.incomplete()).join() === "1");
+    const stuck = { data: { repository: { pullRequests: { pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] } } } };
+    fail((r) => r.order === "CREATED_AT", stuck);
+    await w.sync();
+    T("a listing that stops part way is not complete", w.state().status === "error" && (await w.incomplete()).join() === "1");
+    const saved = w.kind("pull_requests").cursor;
+    fail((r) => r.cursor === saved && r.order === "CREATED_AT" && !w.refused && (w.refused = true),
+      { data: { repository: null }, errors: [{ type: "INVALID_CURSOR_ARGUMENTS", message: "not a valid cursor" }] });
+    await w.sync();
+    T("a saved place GitHub no longer accepts starts the walk again",
+      w.refused && w.count("pull_requests") === 450 && w.state().status === "ok" && (await w.incomplete()).length === 0);
+
+    fail((r) => r.cursor != null, { data: null, errors: [{ message: "timeout" }] });
+    const before = w.kind("pull_requests").synced_at;
+    await w.sync({ mode: "full" });
+    T("a full re-sync that fails leaves a complete history complete, at its old checkpoint",
+      w.state().status === "error" && w.kind("pull_requests").complete === 1 && w.kind("pull_requests").synced_at === before);
+  }
+
+  {
+    const w = await world({ a: { prs: history(450) } });
+    w.onRequest = ({ first, cursor }) =>
+      (cursor != null && first > 20 ? { data: null, errors: [{ message: "Something went wrong while executing your query. This may be the result of a timeout" }] } : null);
+    await w.sync();
+    T("a page too slow for GitHub is read in smaller pieces", w.count("pull_requests") === 450 && w.state().status === "ok", w.state().error);
+  }
   delete globalThis.__ghFetch;
 }
 

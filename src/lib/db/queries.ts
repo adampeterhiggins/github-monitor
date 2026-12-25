@@ -747,6 +747,33 @@ export async function completeCommitLogRepoIds(
   return rows.map((row) => Number(row.repo_id));
 }
 
+/** Repositories with every pull request and issue stored, back to the first. */
+export async function completePulseRepoIds(db: Database, repoIds: readonly number[]): Promise<number[]> {
+  if (repoIds.length === 0) return [];
+  const p = new Params();
+  const rows = await db.select<Array<{ repo_id: number }>>(
+    `SELECT repo_id FROM pulse_history WHERE complete = 1 AND repo_id IN ${p.in(repoIds)}
+     GROUP BY repo_id HAVING COUNT(*) = 2`,
+    p.values,
+  );
+  return rows.map((row) => Number(row.repo_id));
+}
+
+/**
+ * Repositories whose pull requests and issues were synced but do not go back to
+ * the first one. One never synced at all is new work, not a gap, so it is left out.
+ */
+export async function pulseBackfillRepoIds(db: Database, repoIds: readonly number[]): Promise<number[]> {
+  if (repoIds.length === 0) return [];
+  const p = new Params();
+  const rows = await db.select<Array<{ repo_id: number }>>(
+    `SELECT repo_id FROM sync_state WHERE endpoint = 'pulse' AND repo_id IN ${p.in(repoIds)}`,
+    p.values,
+  );
+  const complete = new Set(await completePulseRepoIds(db, repoIds));
+  return rows.map((row) => Number(row.repo_id)).filter((id) => !complete.has(id));
+}
+
 /**
  * The Sunday 00:00 UTC that starts a log day's week, as the weekly stats key it.
  * Day 0 of the epoch was a Thursday, four days after its week's Sunday.

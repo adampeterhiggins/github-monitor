@@ -1,12 +1,17 @@
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useApp, useSyncableRepoIds, useSyncOrgs } from "../lib/state/app";
-import { commitLogBackfillRepoIds } from "../lib/db/queries";
-import { beginSync, cancelSync, finishSync, runSync } from "../lib/ingest/sync";
+import { commitLogBackfillRepoIds, pulseBackfillRepoIds } from "../lib/db/queries";
+import { beginSync, cancelSync, finishSync, runSync, type BackfillKind } from "../lib/ingest/sync";
 import { Button, Callout, full } from "./ui";
 
-/** Refresh older daily log formats without repeating unrelated endpoints. */
-export function CommitBackfillNotice({ repoIds: shown }: { repoIds: readonly number[] }) {
+const BOTH: readonly BackfillKind[] = ["commits", "pulse"];
+
+/**
+ * Offers to fill in history that is missing from the cache, without repeating
+ * unrelated endpoints. `kinds` is what the page around it reads.
+ */
+export function BackfillNotice({ repoIds: shown, kinds = BOTH }: { repoIds: readonly number[]; kinds?: readonly BackfillKind[] }) {
   const db = useApp((s) => s.db);
   const token = useApp((s) => s.token);
   const orgs = useSyncOrgs();
@@ -22,13 +27,20 @@ export function CommitBackfillNotice({ repoIds: shown }: { repoIds: readonly num
   const [started, setStarted] = useState(false);
 
   const needed = useQuery({
-    queryKey: ["commit-backfill", repoIds.join(",")],
+    // Keyed by `syncing` so that it reflects a sync that has just finished or been cancelled.
+    queryKey: ["backfill", kinds.join(","), repoIds.join(","), syncing],
     enabled: db != null && repoIds.length > 0,
-    queryFn: () => commitLogBackfillRepoIds(db!, repoIds),
+    placeholderData: keepPreviousData,
+    queryFn: async () => ({
+      commits: kinds.includes("commits") ? await commitLogBackfillRepoIds(db!, repoIds) : [],
+      pulse: kinds.includes("pulse") ? await pulseBackfillRepoIds(db!, repoIds) : [],
+    }),
   });
 
-  const ids = needed.data ?? [];
-  if (needed.isLoading || ids.length === 0) return null;
+  const { commits, pulse } = needed.data ?? { commits: [], pulse: [] };
+  const ids = [...new Set([...commits, ...pulse])];
+  if (ids.length === 0) return null;
+  const behind = BOTH.filter((kind) => (kind === "commits" ? commits : pulse).length > 0);
 
   const run = async () => {
     if (!db || !token || !orgs.length || syncing) return;
@@ -41,8 +53,8 @@ export function CommitBackfillNotice({ repoIds: shown }: { repoIds: readonly num
         db,
         token,
         orgs,
-        backfillCommits: true,
-        // The chart can include an archived repository the bulk sync would skip.
+        backfill: behind,
+        // The page can include an archived repository the bulk sync would skip.
         repoIds: ids,
         includeArchived: true,
         signal: controller.signal,
@@ -65,26 +77,35 @@ export function CommitBackfillNotice({ repoIds: shown }: { repoIds: readonly num
     }
   };
 
-  const subject = ids.length === 1
-    ? "This repository’s daily commits"
-    : `Daily commits for ${full(ids.length)} repositories`;
+  const repositories = (count: number) => (count === 1 ? "one repository" : `${full(count)} repositories`);
 
   return (
     <div className="mb-3">
       <Callout tone="warning">
+        {pulse.length > 0 ? (
+          <p>
+            Older pull requests and issues are missing for {repositories(pulse.length)}, so counts for
+            earlier periods are too low.
+          </p>
+        ) : null}
+        {commits.length > 0 ? (
+          <p>
+            Daily commits for {repositories(commits.length)} are missing or need refreshing to include
+            PR associations and line counts.
+          </p>
+        ) : null}
         <p>
-          {subject} are missing or need refreshing to include PR associations and line counts. The next
-          sync reads them again, or backfill now to read the whole default-branch history for just these
+          The next sync reads the whole history, or backfill now to read it for just these
           repositories, including archived ones a sync skips.
         </p>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <Button
             variant="primary"
             disabled={syncing || !token || orgs.length === 0}
-            title="Re-read the full default-branch history for just these repositories, including co-authors, PR associations and line counts. Nothing else is synced."
+            title="Read the whole history for just these repositories. Nothing else is synced, and one that is interrupted can be continued."
             onClick={() => void run()}
           >
-            Backfill daily commits
+            {behind.length > 1 ? "Backfill history" : pulse.length > 0 ? "Backfill pull requests & issues" : "Backfill daily commits"}
           </Button>
           {syncing && started ? (
             <Button variant="ghost" onClick={cancelSync}>
