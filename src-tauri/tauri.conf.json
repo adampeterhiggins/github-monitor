@@ -17,7 +17,8 @@
         "height": 940,
         "minWidth": 1040,
         "minHeight": 680,
-        "titleBarStyle": "Visible"
+        "titleBarStyle": "Visible",
+        "backgroundThrottling": "disabled"
       }
     ],
     "security": {

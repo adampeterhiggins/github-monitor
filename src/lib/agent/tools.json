@@ -1,0 +1,418 @@
+[
+  {
+    "name": "status",
+    "command": "status",
+    "title": "App status",
+    "description": "What the app holds and is showing: organisations, repository and people counts, the filters in force, when it last synced, and the progress of a running sync. Start here.",
+    "readOnly": true,
+    "input": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "read_page",
+    "command": "page",
+    "positional": "page",
+    "title": "Read a page",
+    "description": "The numbers behind one of the app's pages, as JSON: a summary and tables. Uses the app's current filters unless you pass others, and never changes what the user sees. pulse: PRs and issues, merge times, open PRs. contributors, commits, code-frequency: activity by person, repository and week. ownership: bus factor and who commits where. line-ownership: whose lines survive today. people: one profile per person. roster: arrivals and who went quiet. scorecard: one row per repository across everything. actions-usage and actions-performance: CI time, duration percentiles and failures. dependencies: shared packages, version drift, Dependabot alerts. Each table gives its total row count, so raise limit when rows are missing.",
+    "readOnly": true,
+    "input": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "string",
+          "enum": [
+            "pulse",
+            "contributors",
+            "community",
+            "traffic",
+            "commits",
+            "code-frequency",
+            "punch-card",
+            "dependencies",
+            "network",
+            "forks",
+            "actions-usage",
+            "actions-performance",
+            "ownership",
+            "line-ownership",
+            "people",
+            "roster",
+            "scorecard"
+          ],
+          "description": "Which page."
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Repositories: owner/name, a name, a pattern such as my-org/api-*, saved:<selection name>, or all. Left out: whatever the app is showing."
+        },
+        "people": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "GitHub logins, a pattern, me, saved:<selection name>, or all. Left out: whatever the app is showing."
+        },
+        "period": {
+          "type": "string",
+          "enum": [
+            "24h",
+            "3d",
+            "1w",
+            "1m",
+            "3m",
+            "6m",
+            "12m",
+            "ytd",
+            "all"
+          ],
+          "description": "How far back from now. Left out: whatever the app is showing."
+        },
+        "from": {
+          "type": "string",
+          "description": "First day, YYYY-MM-DD (UTC). Use instead of period."
+        },
+        "to": {
+          "type": "string",
+          "description": "Last day, YYYY-MM-DD, inclusive. Today when left out."
+        },
+        "exclude_bots": {
+          "type": "boolean",
+          "description": "Leave out bots and agents, by the app's own bot patterns."
+        },
+        "pr_only": {
+          "type": "boolean",
+          "description": "Count only commits a merged pull request introduced, on the pages that can."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "description": "Rows per table. Default 50."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "page"
+      ]
+    }
+  },
+  {
+    "name": "list_repositories",
+    "command": "repos",
+    "positional": "search",
+    "title": "List repositories",
+    "description": "Repositories the app knows, most recently pushed first, with whether each is selected, archived or a fork.",
+    "readOnly": true,
+    "input": {
+      "type": "object",
+      "properties": {
+        "search": {
+          "type": "string",
+          "description": "Only names containing this."
+        },
+        "selected": {
+          "type": "boolean",
+          "description": "Only repositories in the app's current selection."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "description": "Repositories to return. Default 200."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_people",
+    "command": "find-people",
+    "positional": "search",
+    "title": "List people",
+    "description": "Everyone with commits in any repository, busiest first, with all-time commits, when they were last seen, and whether the app counts them as a bot. Use it to find the exact login to filter by.",
+    "readOnly": true,
+    "input": {
+      "type": "object",
+      "properties": {
+        "search": {
+          "type": "string",
+          "description": "Only logins containing this."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "description": "People to return. Default 200."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "describe_database",
+    "command": "schema",
+    "positional": "table",
+    "title": "Describe the database",
+    "description": "The analytics database's tables and columns, and how its dates are stored. Read it before writing SQL for query.",
+    "readOnly": true,
+    "input": {
+      "type": "object",
+      "properties": {
+        "table": {
+          "type": "string",
+          "description": "One table, for its CREATE statement. Left out: every table with its columns."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "query",
+    "command": "query",
+    "positional": "sql",
+    "title": "Query the database",
+    "description": "Run read-only SQL over the analytics database, for questions no page answers. It covers every cached repository, not only the selected ones: join repos and repo_selection to narrow it. Prefer read_page when a page has the number, since it applies the app's own rules.",
+    "readOnly": true,
+    "input": {
+      "type": "object",
+      "properties": {
+        "sql": {
+          "type": "string",
+          "description": "One SQLite SELECT."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5000,
+          "description": "Rows to return. Default 200."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sql"
+      ]
+    }
+  },
+  {
+    "name": "read_screen",
+    "command": "text",
+    "title": "Read the screen",
+    "description": "The text in the app's window now, including settings pages. For what the user is looking at; read_page has the numbers behind the charts.",
+    "readOnly": true,
+    "input": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "screenshot",
+    "command": "screenshot",
+    "positional": "page",
+    "title": "Take a screenshot",
+    "description": "A PNG of the app's window, to see the charts. Giving a page or a heading moves the user's window there.",
+    "readOnly": false,
+    "input": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "string",
+          "enum": [
+            "pulse",
+            "contributors",
+            "community",
+            "traffic",
+            "commits",
+            "code-frequency",
+            "punch-card",
+            "dependencies",
+            "network",
+            "forks",
+            "actions-usage",
+            "actions-performance",
+            "ownership",
+            "line-ownership",
+            "people",
+            "roster",
+            "scorecard",
+            "settings/repositories",
+            "settings/sync",
+            "settings/sync-problems",
+            "settings/saved-selections",
+            "settings/bots",
+            "settings/contributor-mappings",
+            "settings/organisation",
+            "settings/cache",
+            "settings/backup",
+            "settings/appearance",
+            "settings/chart-colours",
+            "settings/agents",
+            "settings/updates",
+            "settings/about"
+          ],
+          "description": "Open this page first. Left out: the page showing now."
+        },
+        "at": {
+          "type": "string",
+          "description": "Scroll to the card whose heading contains this text."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "open_page",
+    "command": "open",
+    "positional": "page",
+    "title": "Open a page",
+    "description": "Show a page in the app's window, for the user to look at.",
+    "readOnly": false,
+    "input": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "string",
+          "enum": [
+            "pulse",
+            "contributors",
+            "community",
+            "traffic",
+            "commits",
+            "code-frequency",
+            "punch-card",
+            "dependencies",
+            "network",
+            "forks",
+            "actions-usage",
+            "actions-performance",
+            "ownership",
+            "line-ownership",
+            "people",
+            "roster",
+            "scorecard",
+            "settings/repositories",
+            "settings/sync",
+            "settings/sync-problems",
+            "settings/saved-selections",
+            "settings/bots",
+            "settings/contributor-mappings",
+            "settings/organisation",
+            "settings/cache",
+            "settings/backup",
+            "settings/appearance",
+            "settings/chart-colours",
+            "settings/agents",
+            "settings/updates",
+            "settings/about"
+          ],
+          "description": "Which page."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "page"
+      ]
+    }
+  },
+  {
+    "name": "set_filters",
+    "command": "filter",
+    "title": "Change the filters",
+    "description": "Change the filters in the app itself. The user sees every page change, it is remembered, and the repository selection also decides what syncs. To look at a different slice for yourself, pass the same filters to read_page instead.",
+    "readOnly": false,
+    "input": {
+      "type": "object",
+      "properties": {
+        "repos": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Repositories: owner/name, a name, a pattern such as my-org/api-*, saved:<selection name>, or all. Left out: unchanged."
+        },
+        "people": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "GitHub logins, a pattern, me, saved:<selection name>, or all. Left out: unchanged."
+        },
+        "period": {
+          "type": "string",
+          "enum": [
+            "24h",
+            "3d",
+            "1w",
+            "1m",
+            "3m",
+            "6m",
+            "12m",
+            "ytd",
+            "all"
+          ],
+          "description": "How far back from now. Left out: unchanged."
+        },
+        "from": {
+          "type": "string",
+          "description": "First day, YYYY-MM-DD (UTC). Use instead of period."
+        },
+        "to": {
+          "type": "string",
+          "description": "Last day, YYYY-MM-DD, inclusive. Today when left out."
+        },
+        "exclude_bots": {
+          "type": "boolean",
+          "description": "Leave out bots and agents, by the app's own bot patterns."
+        },
+        "pr_only": {
+          "type": "boolean",
+          "description": "Count only commits a merged pull request introduced, on the pages that can."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "sync",
+    "command": "sync",
+    "title": "Sync from GitHub",
+    "description": "Fetch fresh analytics from GitHub, as Sync changes does, or cancel a running sync. Returns at once; follow it with status. Uses the user's GitHub API budget, so start one only when they want fresh data.",
+    "readOnly": false,
+    "input": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "start",
+            "cancel"
+          ],
+          "description": "Default start."
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "incremental",
+            "resume",
+            "full"
+          ],
+          "description": "incremental fetches changes, resume only what is unfinished, full fetches everything again and can take a long time. Default incremental."
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Only these repositories. Left out: the current selection."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+]

@@ -1,46 +1,26 @@
-import { useCallback, useMemo, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useApp, useSyncableRepoIds, useSyncOrgs } from "../lib/state/app";
 import {
   ALL_ENDPOINTS,
-  beginSync,
   cancelSync,
   ENDPOINT_LABELS,
-  finishSync,
-  runSync,
   type EndpointId,
   type SyncError,
   type SyncMode,
 } from "../lib/ingest/sync";
+import {
+  startSync,
+  storedEndpoints,
+  storedIncludeArchived,
+  storeEndpoints,
+  storeIncludeArchived,
+  useSyncFailure,
+} from "../lib/state/syncRun";
 import { CommitBackfillNotice } from "./CommitBackfillNotice";
 import { outstandingWork } from "../lib/db/queries";
 import { describeOrgs } from "../lib/auth";
 import { Button, Callout, Card, CardHeader, Checkbox, DataTable, OnlyButton, Spinner, full } from "./ui";
-
-const ENDPOINT_KEY = "github-monitor.syncEndpoints";
-/** Every dimension that existed when the selection was saved. */
-const KNOWN_ENDPOINTS_KEY = "github-monitor.syncEndpointsKnown";
-/** Not `syncIncludeArchived`: an older checkbox used that key, and this one starts off. */
-const ARCHIVED_KEY = "github-monitor.syncRefreshArchived";
-/** What a selection saved before the known list was recorded could have chosen from. */
-const ENDPOINTS_BEFORE_KNOWN: EndpointId[] = ALL_ENDPOINTS.filter((id) => id !== "commits");
-
-/**
- * Survives leaving the Sync page. A missing key means every dimension, and so
- * does a dimension added since the selection was saved: nobody chose to leave
- * out something they were never offered.
- */
-function storedEndpoints(): EndpointId[] {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(ENDPOINT_KEY) ?? "");
-    if (!Array.isArray(parsed)) return [...ALL_ENDPOINTS];
-    const knownRaw = localStorage.getItem(KNOWN_ENDPOINTS_KEY);
-    const known: unknown[] = knownRaw ? JSON.parse(knownRaw) : ENDPOINTS_BEFORE_KNOWN;
-    return ALL_ENDPOINTS.filter((id) => parsed.includes(id) || !known.includes(id));
-  } catch {
-    return [...ALL_ENDPOINTS];
-  }
-}
 
 /**
  * Sync control. The progress detail matters more here than in a typical app: the
@@ -55,14 +35,9 @@ export function SyncPanel({ compact: compactView = false }: { compact?: boolean 
   const pausedCount = useApp((s) => s.pausedOrgs.length);
   const sync = useApp((s) => s.sync);
   const syncing = useApp((s) => s.syncing);
-  const setSync = useApp((s) => s.setSync);
-  const setSyncing = useApp((s) => s.setSyncing);
-  const reloadSyncTime = useApp((s) => s.reloadSyncTime);
-  const refreshRepos = useApp((s) => s.refreshRepos);
-  const queryClient = useQueryClient();
   const [selectedEndpoints, setSelectedEndpoints] = useState<EndpointId[]>(storedEndpoints);
-  const [includeArchived, setIncludeArchived] = useState(() => localStorage.getItem(ARCHIVED_KEY) === "true");
-  const [fatal, setFatal] = useState<string | null>(null);
+  const [includeArchived, setIncludeArchived] = useState(storedIncludeArchived);
+  const fatal = useSyncFailure((s) => s.failure);
 
   // Repositories of paused owners stay selected for the pages, but no sync
   // fetches them, so they are not counted as work either.
@@ -77,45 +52,19 @@ export function SyncPanel({ compact: compactView = false }: { compact?: boolean 
     staleTime: 5_000,
   });
 
-  const start = useCallback(async (mode: SyncMode) => {
-    if (!db || !token || !orgs.length) return;
-    const controller = beginSync();
-    setFatal(null);
-    setSyncing(true);
-    try {
-      await runSync({
-        db,
-        token,
-        orgs,
-        mode,
-        endpoints: selectedEndpoints,
-        repoIds: selectedRepoIds,
-        includeArchived,
-        signal: controller.signal,
-        onProgress: setSync,
-      });
-      await refreshRepos();
-      await reloadSyncTime();
-      // Every page reads from SQLite, so invalidating clears all of them at once.
-      await queryClient.invalidateQueries();
-      await work.refetch();
-    } catch (err) {
-      setFatal((err as Error)?.message ?? String(err));
-    } finally {
-      finishSync(controller);
-      setSyncing(false);
-    }
-  }, [db, token, orgs, selectedEndpoints, selectedRepoIds, includeArchived, setSync, setSyncing, refreshRepos, reloadSyncTime, queryClient, work]);
+  const start = async (mode: SyncMode) => {
+    await startSync({ mode, repoIds: selectedRepoIds, endpoints: selectedEndpoints, includeArchived });
+    await work.refetch();
+  };
 
   const cancel = () => cancelSync();
 
   const applyEndpoints = (ids: EndpointId[]) => {
-    localStorage.setItem(ENDPOINT_KEY, JSON.stringify(ids));
-    localStorage.setItem(KNOWN_ENDPOINTS_KEY, JSON.stringify(ALL_ENDPOINTS));
+    storeEndpoints(ids);
     setSelectedEndpoints(ids);
   };
   const applyArchived = (value: boolean) => {
-    localStorage.setItem(ARCHIVED_KEY, String(value));
+    storeIncludeArchived(value);
     setIncludeArchived(value);
   };
   const canSync = Boolean(db && token && orgs.length && selectedRepoIds.length > 0 && selectedEndpoints.length > 0);

@@ -1,15 +1,18 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { useEffect, type ReactNode } from "react";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { useApp, startThemeSync } from "./lib/state/app";
 import { loadEntityColors } from "./lib/state/entityColors";
 import { useUpdates } from "./lib/state/updates";
+import { INSIGHTS, NAV, ORG_VIEWS, SETTINGS_GROUPS, useNav, type ContentPageId, type PageId, type SettingsSubId } from "./lib/state/nav";
+import { queryClient } from "./lib/queryClient";
+import { startAgentBridge } from "./lib/agent/bridge";
 import { useOrgVisibleRepos, useScopedRepoIds } from "./lib/hooks";
 import { syncProblems } from "./lib/db/queries";
 import { describeOrgs } from "./lib/auth";
 import { UpdateBadge } from "./components/UpdatePanel";
 import { Button, Card, Spinner, full } from "./components/ui";
 import { Setup } from "./pages/Setup";
-import { Settings, SETTINGS_GROUPS, type SettingsSubId } from "./pages/Settings";
+import { Settings } from "./pages/Settings";
 import { Pulse } from "./pages/Pulse";
 import { Contributors } from "./pages/Contributors";
 import { Commits } from "./pages/Commits";
@@ -28,39 +31,6 @@ import { People } from "./pages/People";
 import { Roster } from "./pages/Roster";
 import { Scorecard } from "./pages/Scorecard";
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } },
-});
-
-/** Nav mirrors GitHub's Insights sidebar, in the same order. */
-const INSIGHTS = [
-  { id: "pulse", label: "Pulse" },
-  { id: "contributors", label: "Contributors" },
-  { id: "community", label: "Community" },
-  { id: "traffic", label: "Traffic" },
-  { id: "commits", label: "Commits" },
-  { id: "code-frequency", label: "Code frequency" },
-  { id: "punch-card", label: "Punch card" },
-  { id: "dependencies", label: "Dependency graph" },
-  { id: "network", label: "Network" },
-  { id: "forks", label: "Forks" },
-  { id: "actions-usage", label: "Actions usage metrics" },
-  { id: "actions-performance", label: "Actions performance metrics" },
-] as const;
-
-/** Views GitHub has no equivalent of — joins and history the website will not show. */
-const ORG_VIEWS = [
-  { id: "ownership", label: "Ownership" },
-  { id: "line-ownership", label: "Line ownership" },
-  { id: "people", label: "People" },
-  { id: "roster", label: "Roster" },
-  { id: "scorecard", label: "Scorecard" },
-] as const;
-
-const NAV = [...INSIGHTS, ...ORG_VIEWS] as const;
-
-type PageId = (typeof NAV)[number]["id"] | "settings";
-
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
@@ -78,17 +48,14 @@ function Shell() {
   const boot = useApp((s) => s.boot);
   const token = useApp((s) => s.token);
   const orgs = useApp((s) => s.orgs);
-  const [page, setPage] = useState<PageId>("contributors");
-  const [settingsSub, setSettingsSub] = useState<SettingsSubId>("repositories");
-  // Where "Back" from settings lands — the page the user was actually on, not a
-  // fixed default.
-  const lastContentPage = useRef<PageId>("contributors");
+  const { page, settingsSub, lastContentPage, navigate, openSettings } = useNav();
 
   useEffect(() => {
     void boot();
   }, [boot]);
 
   useEffect(() => startThemeSync(), []);
+  useEffect(() => startAgentBridge(), []);
 
   // Boot loads the chart colours; this runs again whenever a sync invalidates
   // everything, to give one to each repository and person it brought in.
@@ -130,17 +97,7 @@ function Shell() {
 
   if (!token || !orgs.length) return <Setup />;
 
-  const navigate = (p: PageId) => {
-    if (p !== "settings") lastContentPage.current = p;
-    setPage(p);
-  };
-
-  const contentPage = page === "settings" ? lastContentPage.current : page;
-
-  const openSettings = (sub?: SettingsSubId) => {
-    if (sub) setSettingsSub(sub);
-    setPage("settings");
-  };
+  const contentPage = page === "settings" ? lastContentPage : page;
 
   return (
     <div className="flex h-full">
@@ -148,10 +105,10 @@ function Shell() {
         <SettingsSidebar
           sub={settingsSub}
           backLabel={
-            NAV.find((i) => i.id === lastContentPage.current)?.label ?? "Back"
+            NAV.find((i) => i.id === lastContentPage)?.label ?? "Back"
           }
-          onSelect={setSettingsSub}
-          onBack={() => setPage(lastContentPage.current)}
+          onSelect={openSettings}
+          onBack={() => navigate(lastContentPage)}
         />
       ) : (
         <Sidebar page={page} onNavigate={navigate} onOpenSettings={openSettings} />
@@ -222,8 +179,8 @@ function Sidebar({
   onNavigate,
   onOpenSettings,
 }: {
-  page: PageId;
-  onNavigate: (p: PageId) => void;
+  page: ContentPageId;
+  onNavigate: (p: ContentPageId) => void;
   onOpenSettings: (sub?: SettingsSubId) => void;
 }) {
   const orgs = useApp((s) => s.orgs);

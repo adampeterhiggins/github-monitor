@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { useApp } from "../lib/state/app";
+import type { SettingsSubId } from "../lib/state/nav";
 import { clearAnalytics } from "../lib/db";
 import { syncProblems, type SyncProblem } from "../lib/db/queries";
 import { useRepoSync } from "../lib/state/repoSync";
@@ -16,67 +17,14 @@ import { UpdatePanel } from "../components/UpdatePanel";
 import { ThemeSettings } from "../components/ThemeSettings";
 import { ChartColorSettings } from "../components/ChartColorSettings";
 import { PageShell } from "../components/PageShell";
+import { AgentPanel } from "../components/AgentPanel";
 import { BackupExportCard, BackupRestoreCard } from "../components/BackupPanel";
 
 /**
  * Settings is split into subpages. While inside, the sidebar swaps its usual
- * Insights nav for these groups (see SettingsSidebar in App.tsx), so every
+ * Insights nav for SETTINGS_GROUPS (see SettingsSidebar in App.tsx), so every
  * subpage is one focused screen rather than a card in a long scroll.
  */
-export type SettingsSubId =
-  | "repositories"
-  | "sync"
-  | "sync-problems"
-  | "saved-selections"
-  | "bots"
-  | "contributor-mappings"
-  | "organisation"
-  | "cache"
-  | "backup"
-  | "appearance"
-  | "chart-colours"
-  | "updates"
-  | "about";
-
-export const SETTINGS_GROUPS: ReadonlyArray<{
-  label: string;
-  items: ReadonlyArray<{ id: SettingsSubId; label: string }>;
-}> = [
-  {
-    label: "Data & sync",
-    items: [
-      { id: "repositories", label: "Repositories" },
-      { id: "sync", label: "Sync" },
-      { id: "sync-problems", label: "Sync problems" },
-    ],
-  },
-  {
-    label: "Filtering",
-    items: [
-      { id: "saved-selections", label: "Saved selections" },
-      { id: "bots", label: "Bots & agents" },
-      { id: "contributor-mappings", label: "Contributor mappings" },
-    ],
-  },
-  {
-    label: "Organisation",
-    items: [
-      { id: "organisation", label: "Organisations & users" },
-      { id: "cache", label: "Cache & sign-in" },
-      { id: "backup", label: "Backup & restore" },
-    ],
-  },
-  {
-    label: "Application",
-    items: [
-      { id: "appearance", label: "Appearance" },
-      { id: "chart-colours", label: "Chart colours" },
-      { id: "updates", label: "Updates" },
-      { id: "about", label: "About the data" },
-    ],
-  },
-];
-
 export function Settings({ sub }: { sub: SettingsSubId }) {
   switch (sub) {
     case "repositories":
@@ -164,6 +112,12 @@ export function Settings({ sub }: { sub: SettingsSubId }) {
       return (
         <SubPage title="Chart colours" subtitle="The colours repositories, people and referrers wear, and how they are given out">
           <ChartColorSettings />
+        </SubPage>
+      );
+    case "agents":
+      return (
+        <SubPage title="Agents" subtitle="Let coding agents read and drive this app from the command line or over MCP">
+          <AgentPanel />
         </SubPage>
       );
     case "updates":

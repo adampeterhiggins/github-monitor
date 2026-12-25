@@ -120,6 +120,47 @@ and the app says so rather than rendering blank charts.
 | Roster | `contributor_weeks` | Arrivals, last-seen, and repositories left cold |
 | Scorecard | several | One ranked table joining concentration, health, alerts, open PRs, lead time, views |
 
+## Letting agents use the app
+
+Coding agents can read and drive the app from the command line or over
+[MCP](https://modelcontextprotocol.io). Both are the app's own binary, so there is
+nothing else to install. **Settings & sync → Agents** has a button for the command
+and the lines to copy for the MCP server, or from a terminal:
+
+```bash
+"/Applications/GitHub Monitor.app/Contents/MacOS/github-monitor" install
+# puts github-monitor in ~/.local/bin and prints the claude / codex "mcp add" lines
+```
+
+```bash
+github-monitor status                       # what is synced, the filters, a running sync
+github-monitor page scorecard --period 3m   # any page's numbers, as JSON
+github-monitor page contributors --repos 'my-org/api-*' --exclude-bots
+github-monitor query "SELECT full_name, pushed_at FROM repos LIMIT 5"
+github-monitor screenshot pulse --out pulse.png
+github-monitor filter --period 6m --people me
+github-monitor help                         # everything else, and help <command>
+```
+
+`github-monitor mcp` serves the same commands as MCP tools. They are defined once, in
+`src/lib/agent/tools.json`, which the command line, the MCP server and the page's
+argument checks all read.
+
+Commands talk to the running app, and start it in the background if it isn't
+running. `page` applies the app's own filters unless given others, and passing some
+never changes what you see; `open`, `filter` and `screenshot <page>` do move the
+window. All of it works while the window is hidden or covered, which is why
+`tauri.conf.json` turns off `backgroundThrottling`: WebKit otherwise suspends a hidden
+page, sometimes halfway through an answer. Repositories and people can be named, matched with `*`, or taken from a
+saved selection (`saved:<name>`); `me` is your own login and `all` clears a filter.
+
+**What agents can't do:** see the GitHub token, change settings, or write to the
+database (`query` opens it read-only, with a time limit). `sync` does spend GitHub API
+budget. The app listens on a Unix socket, `agent.sock` in its data directory, that
+only your own macOS user can open; there is no network port.
+`GITHUB_MONITOR_SOCKET` moves the socket, for running a development build beside the
+installed app.
+
 ## Line ownership
 
 Line ownership is included in **Settings & sync → Sync now / Sync changes** by
@@ -664,6 +705,10 @@ been caught by it:
 - `listContributors` splitting one person across two rows when login casing differed,
   while the filter matched both case-insensitively.
 
+`npm run test:agent` does the same for what agents read: every page, the filters they
+can pass, and that `tools.json` offers exactly the pages the app has. The command line,
+the MCP server and the read-only SQL are covered by `cargo test`.
+
 ```bash
 GH_TOKEN=$(gh auth token) npm run verify:aggregation -- focaldata/fd-core-respondent
 ```
@@ -697,6 +742,7 @@ src/
     db/queries.ts        aggregation in SQL, always scoped by repo id list
     ingest/sync.ts       warm -> collect -> extras -> pulse orchestrator
     ingest/pulse.ts      GraphQL PR/issue ingestion
+    agent/               what agents can ask for (the Rust half is src-tauri/src/agent)
     agg/weeks.ts         week bucketing (Sunday 00:00 UTC, matching GitHub)
     viz/palette.ts       validated series palette, light + dark
   components/
