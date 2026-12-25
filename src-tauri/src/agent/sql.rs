@@ -130,6 +130,9 @@ mod tests {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
         conn.close().await.unwrap();
+        // As when the app has been idle and closed its connections: queries then
+        // have to open a WAL database that has no WAL file.
+        assert!(!dir.join("t.db-wal").exists());
         path
     }
 

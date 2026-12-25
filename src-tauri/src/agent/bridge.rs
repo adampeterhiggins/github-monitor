@@ -146,6 +146,14 @@ fn handle(app: &AppHandle, Request { method, params }: Request) -> Result<Value,
             shot["showing"] = shown["showing"].clone();
             Ok(shot)
         }
+        "backup" => {
+            // The page writes the snapshot to a staging file and never learns where it goes.
+            let file = PathBuf::from(params.get("file").and_then(Value::as_str).unwrap_or_default());
+            let file = crate::backup::check_destination(&file)?;
+            ask_page(app, "prepare_backup", json!({}))?;
+            crate::backup::save_staged_to(app, &file)?;
+            Ok(json!({ "file": file, "bytes": std::fs::metadata(&file).map_err(|e| e.to_string())?.len() }))
+        }
         _ => ask_page(app, &method, params),
     }
 }

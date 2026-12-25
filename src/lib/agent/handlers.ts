@@ -12,7 +12,10 @@ import { useApp } from "../state/app";
 import { NAV, SETTINGS_GROUPS, useNav, type ContentPageId } from "../state/nav";
 import { startSync, syncableRepoIds, useSyncFailure } from "../state/syncRun";
 import { PAGE_READERS } from "./pages";
-import { resolveDates, resolvePeople, resolveRepos, withoutBots, type PeopleContext } from "./select";
+import { peopleContext, ready } from "./context";
+import { chartColours, contributorMappings, maintenance, prepareBackup, savedSelections, themes } from "./manage";
+import { resolveDates, resolvePeople, resolveRepos, withoutBots } from "./select";
+import { changeSetting, readSettings } from "./settings";
 
 /** What agents can ask of the page. The names are the tool names in tools.json. */
 
@@ -35,22 +38,6 @@ const DATABASE_NOTES = [
   "commit_log has one row per credited account, so count DISTINCT sha for commits. contributor_weeks is per person, repository and week.",
   "sync_state says how each kind of data last fared for each repository.",
 ];
-
-function ready(): { db: Database; app: ReturnType<typeof useApp.getState> } {
-  const app = useApp.getState();
-  if (app.bootError) throw new Error(`The app could not start: ${app.bootError}`);
-  if (!app.db) throw new Error("The app has not opened its database yet");
-  if (!app.token || !app.orgs.length) {
-    throw new Error("GitHub Monitor is not set up yet. Its window asks for a GitHub token and an organisation.");
-  }
-  return { db: app.db, app };
-}
-
-async function peopleContext(db: Database): Promise<PeopleContext> {
-  const app = useApp.getState();
-  const [everyone, saved] = await Promise.all([listContributors(db, app.repos.map((r) => r.id)), listSavedFilters(db)]);
-  return { known: everyone.map((p) => p.login), me: app.login, saved, botPatterns: app.botPatterns };
-}
 
 async function logins(db: Database, params: ScopeParams, current: string[]): Promise<string[]> {
   if (!params.people && !params.exclude_bots) return current;
@@ -290,6 +277,13 @@ async function prepareScreenshot(params: { page?: string; at?: string }) {
   };
 }
 
+async function changeSettingAndSettle(params: Parameters<typeof changeSetting>[0]) {
+  ready();
+  const changed = await changeSetting(params);
+  await settled();
+  return changed;
+}
+
 async function setFilters(params: ScopeParams) {
   const { db, app } = ready();
   // Everything is worked out before anything changes, so a mistake in one leaves all alone.
@@ -343,6 +337,14 @@ export const HANDLERS: Record<string, (params: any) => unknown> = {
   open_page: openPage,
   prepare_screenshot: prepareScreenshot,
   set_filters: setFilters,
+  read_settings: (params) => (ready(), readSettings(params)),
+  change_setting: changeSettingAndSettle,
+  saved_selections: savedSelections,
+  contributor_mappings: contributorMappings,
+  chart_colours: chartColours,
+  themes,
+  maintenance,
+  prepare_backup: prepareBackup,
   sync,
 };
 

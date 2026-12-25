@@ -75,8 +75,10 @@ export function AgentPanel() {
         <CardHeader title="What agents can do" />
         <p className="text-[12px] leading-relaxed text-ink-secondary">
           Read every page's numbers, run read-only SQL on the analytics database, take screenshots of this window, open
-          pages, change the filters, and start or cancel a sync. They cannot see your GitHub token, change settings or
-          delete anything. Only programs running as you on this Mac can connect.
+          pages, change the filters, start or cancel a sync, and read or change every setting, including organisations,
+          themes, chart colours, saved selections and contributor mappings. They can also back up, update and restart the
+          app, and clear the cache. They cannot see or change your GitHub token, or restore a backup. Only programs running
+          as you on this Mac can connect.
         </p>
       </Card>
     </>

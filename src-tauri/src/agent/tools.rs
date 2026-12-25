@@ -12,11 +12,15 @@ pub struct Tool {
     pub name: String,
     /// The same thing on the command line.
     pub command: String,
-    /// The property a bare argument fills in.
-    pub positional: Option<String>,
+    /// The properties bare arguments fill in, in order.
+    #[serde(default)]
+    pub positional: Vec<String>,
     pub title: String,
     pub description: String,
     pub read_only: bool,
+    /// Whether it can lose something that is not simply set back.
+    #[serde(default)]
+    pub destructive: bool,
     /// JSON Schema of the arguments.
     pub input: Value,
 }

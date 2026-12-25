@@ -94,6 +94,12 @@ function backupFileName(now = new Date()): string {
  * the saved path, or null when the dialog was cancelled.
  */
 export async function exportBackup(options: { includeToken: boolean }): Promise<string | null> {
+  await stageBackup(options);
+  return invoke<string | null>("save_backup", { defaultName: backupFileName() });
+}
+
+/** Write the snapshot to the staging file, for the Rust side to put where it belongs. */
+export async function stageBackup(options: { includeToken: boolean }): Promise<void> {
   const db = await getDb();
   const target = await invoke<string>("backup_export_path");
   await db.execute("VACUUM INTO $1", [target]);
@@ -125,7 +131,6 @@ export async function exportBackup(options: { includeToken: boolean }): Promise<
   } finally {
     await staged.close(staged.path);
   }
-  return invoke<string | null>("save_backup", { defaultName: backupFileName() });
 }
 
 function parseJson<T>(raw: string | undefined, fallback: T): T {

@@ -70,10 +70,20 @@ fn dispatch(identifier: &str, version: &str, args: &[String]) -> Result<(), Stri
     let out = if tool.name == "screenshot" { take_option(&mut rest, "--out")? } else { None };
     let wait = tool.name == "sync" && take_flag(&mut rest, "--wait");
     let mut params = parse(tool, &rest)?;
-    if params.get("sql").and_then(Value::as_str) == Some("-") {
-        let mut sql = String::new();
-        std::io::stdin().read_to_string(&mut sql).map_err(|e| e.to_string())?;
-        params.insert("sql".into(), sql.into());
+    // Text too long or too awkward to quote can come through a pipe.
+    for key in ["sql", "json"] {
+        if params.get(key).and_then(Value::as_str) == Some("-") {
+            let mut text = String::new();
+            std::io::stdin().read_to_string(&mut text).map_err(|e| e.to_string())?;
+            params.insert(key.into(), text.into());
+        }
+    }
+    if tool.name == "backup" {
+        // The app has its own working directory.
+        if let Some(file) = params.get("file").and_then(Value::as_str) {
+            let file = std::path::absolute(file).map_err(|e| e.to_string())?;
+            params.insert("file".into(), file.to_string_lossy().into());
+        }
     }
 
     let client = Client::new(identifier)?;
@@ -154,9 +164,9 @@ fn parse(tool: &Tool, args: &[String]) -> Result<Map<String, Value>, String> {
                 };
                 (name.replace('-', "_"), value)
             }
-            None => match &tool.positional {
-                Some(key) if !params.contains_key(key) => (key.clone(), Some(arg.clone())),
-                _ => return Err(usage(format!("Unexpected argument: {arg}"))),
+            None => match tool.positional.iter().find(|key| !params.contains_key(*key)) {
+                Some(key) => (key.clone(), Some(arg.clone())),
+                None => return Err(usage(format!("Unexpected argument: {arg}"))),
             },
         };
         let schema = tool.properties().get(&key).ok_or_else(|| usage(format!("Unknown option: {arg}")))?;
@@ -213,7 +223,8 @@ fn help(tools: &[Tool]) -> String {
          github-monitor page scorecard --period 3m --limit 20\n  \
          github-monitor page contributors --repos 'my-org/api-*' --exclude-bots\n  \
          github-monitor query \"SELECT full_name, pushed_at FROM repos WHERE archived = 0 LIMIT 5\"\n  \
-         github-monitor screenshot pulse --out pulse.png",
+         github-monitor screenshot pulse --out pulse.png\n  \
+         github-monitor set appearance dark",
     );
     out
 }
@@ -221,14 +232,14 @@ fn help(tools: &[Tool]) -> String {
 fn tool_help(tool: &Tool) -> String {
     let required = |key: &str| tool.required().any(|r| r == key);
     let mut usage = format!("Usage: github-monitor {}", tool.command);
-    if let Some(key) = &tool.positional {
+    for key in &tool.positional {
         usage.push_str(&if required(key) { format!(" <{key}>") } else { format!(" [{key}]") });
     }
     let mut out = format!("{}\n\n{usage} [options]\n", tool.description);
     let mut option = |name: String, about: &str| out.push_str(&format!("\n  {name}\n      {about}\n"));
     for (key, schema) in tool.properties() {
         let flag = key.replace('_', "-");
-        let positional = tool.positional.as_deref() == Some(key);
+        let positional = tool.positional.contains(key);
         let name = match schema["type"].as_str() {
             _ if positional => format!("<{key}>"),
             Some("boolean") => format!("--{flag}"),
@@ -247,6 +258,7 @@ fn tool_help(tool: &Tool) -> String {
         "screenshot" => option("--out <file>".into(), "Where to save the PNG. Default: a temporary file, whose path is printed."),
         "sync" => option("--wait".into(), "Stay until the sync finishes, with progress on stderr."),
         "query" => out.push_str("\nUse - as the SQL to read it from standard input.\n"),
+        "themes" => out.push_str("\nUse --json - to read the theme from standard input.\n"),
         _ => {}
     }
     out.trim_end().to_owned()
@@ -304,13 +316,20 @@ mod tests {
     }
 
     #[test]
+    fn bare_arguments_fill_in_order() {
+        assert_eq!(parsed("set", &["theme", "nord"]).unwrap(), json!({ "name": "theme", "value": "nord" }));
+        assert_eq!(parsed("set", &["pr-only", "--how", "reset"]).unwrap(), json!({ "name": "pr-only", "how": "reset" }));
+        assert!(parsed("set", &["theme", "nord", "extra"]).unwrap_err().contains("Unexpected argument"));
+    }
+
+    #[test]
     fn every_tool_is_well_formed() {
         let tools = tools::all();
         let mut commands = std::collections::HashSet::new();
         for tool in &tools {
             assert!(commands.insert(tool.command.clone()), "{} is there twice", tool.command);
             assert!(!["mcp", "install", "help", "version"].contains(&tool.command.as_str()));
-            for key in tool.required().chain(tool.positional.as_deref()) {
+            for key in tool.required().chain(tool.positional.iter().map(String::as_str)) {
                 assert!(tool.properties().contains_key(key), "{}: {key}", tool.name);
             }
             assert!(tool_help(tool).contains(&tool.command));

@@ -3,35 +3,19 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useApp } from "../lib/state/app";
 import {
   allOwnershipReports, deleteManualMapping, listManualMappings, ownershipAccountIndex, ownershipAccountRevision,
-  saveManualMapping, writeGithubUserHints, writeGithubUserLookup,
+  saveManualMapping, writeGithubUserHints,
 } from "../lib/db/lineOwnership";
-import { GitHubClient } from "../lib/github/client";
 import {
   exportMappings, mappingInventory, mappingPreview, planMappingImport, resolveImportLookups, sourceKey, statusLabel,
   type ImportInput, type ImportRow, type InventoryRow, type MappingSource,
 } from "../lib/ownershipMappings";
+import { mapSource, verifyAccount, type VerifiedAccount } from "../lib/ownershipAccounts";
 import { resolveIdentity, type ManualMapping, type OwnershipAccountIndex } from "../lib/ownershipIdentity";
 import { ownershipEngine, publishOwnership, setOwnershipEngine, type OwnershipEngine } from "../lib/ownershipEvents";
 import { JSON_FILE, saveTextFile } from "../lib/saveFile";
 import { Button, Callout, Card, CardHeader, Checkbox, DataTable, Segmented, Spinner, full } from "./ui";
 
 type Filter = "attention" | "all";
-
-interface VerifiedAccount { id: string; login: string; cached: boolean }
-
-/** A login the user typed, as an immutable account ID. Cached IDs work offline; new ones need GitHub. */
-async function verifyAccount(input: string, index: OwnershipAccountIndex, token: string | null): Promise<VerifiedAccount> {
-  const login = input.trim().replace(/^@/, "");
-  if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(login)) throw new Error("That is not a GitHub login");
-  const cached = index.loginToId.get(login.toLowerCase());
-  if (cached) return { id: cached, login: index.users.get(cached)?.login ?? login, cached: true };
-  if (!token) throw new Error("Sign in to verify a login that is not cached yet");
-  const response = await new GitHubClient({ token }).request<{ id: number; login: string } | null>(
-    `users/${encodeURIComponent(login)}`, { allowNotFound: true },
-  );
-  if (!response.data?.id) throw new Error(`No GitHub account is named ${login}`);
-  return { id: String(response.data.id), login: response.data.login, cached: false };
-}
 
 /**
  * Settings → Contributor mappings. Automatic GitHub evidence always wins; a manual
@@ -118,11 +102,7 @@ export function OwnershipMappingsPanel() {
         token={token} repoName={repoName.get(editing.source.repoId ?? -1) ?? null}
         onCancel={() => setEditing(null)}
         onSave={async (source, account, reviewed) => {
-          if (!account.cached) await writeGithubUserLookup(db, account.id, account.login);
-          await saveManualMapping(db, {
-            matchKind: source.kind, matchValue: source.value, repoId: source.repoId,
-            githubId: account.id, loginAtSave: account.login, reviewedAutoConflict: reviewed,
-          });
+          await mapSource(db, source, account, reviewed);
           setEditing(null);
           await changed();
         }} />}

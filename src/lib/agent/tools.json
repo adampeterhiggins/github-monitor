@@ -14,7 +14,9 @@
   {
     "name": "read_page",
     "command": "page",
-    "positional": "page",
+    "positional": [
+      "page"
+    ],
     "title": "Read a page",
     "description": "The numbers behind one of the app's pages, as JSON: a summary and tables. Uses the app's current filters unless you pass others, and never changes what the user sees. pulse: PRs and issues, merge times, open PRs. contributors, commits, code-frequency: activity by person, repository and week. ownership: bus factor and who commits where. line-ownership: whose lines survive today. people: one profile per person. roster: arrivals and who went quiet. scorecard: one row per repository across everything. actions-usage and actions-performance: CI time, duration percentiles and failures. dependencies: shared packages, version drift, Dependabot alerts. Each table gives its total row count, so raise limit when rows are missing.",
     "readOnly": true,
@@ -105,7 +107,9 @@
   {
     "name": "list_repositories",
     "command": "repos",
-    "positional": "search",
+    "positional": [
+      "search"
+    ],
     "title": "List repositories",
     "description": "Repositories the app knows, most recently pushed first, with whether each is selected, archived or a fork.",
     "readOnly": true,
@@ -133,7 +137,9 @@
   {
     "name": "list_people",
     "command": "find-people",
-    "positional": "search",
+    "positional": [
+      "search"
+    ],
     "title": "List people",
     "description": "Everyone with commits in any repository, busiest first, with all-time commits, when they were last seen, and whether the app counts them as a bot. Use it to find the exact login to filter by.",
     "readOnly": true,
@@ -157,7 +163,9 @@
   {
     "name": "describe_database",
     "command": "schema",
-    "positional": "table",
+    "positional": [
+      "table"
+    ],
     "title": "Describe the database",
     "description": "The analytics database's tables and columns, and how its dates are stored. Read it before writing SQL for query.",
     "readOnly": true,
@@ -175,7 +183,9 @@
   {
     "name": "query",
     "command": "query",
-    "positional": "sql",
+    "positional": [
+      "sql"
+    ],
     "title": "Query the database",
     "description": "Run read-only SQL over the analytics database, for questions no page answers. It covers every cached repository, not only the selected ones: join repos and repo_selection to narrow it. Prefer read_page when a page has the number, since it applies the app's own rules.",
     "readOnly": true,
@@ -214,7 +224,9 @@
   {
     "name": "screenshot",
     "command": "screenshot",
-    "positional": "page",
+    "positional": [
+      "page"
+    ],
     "title": "Take a screenshot",
     "description": "A PNG of the app's window, to see the charts. Giving a page or a heading moves the user's window there.",
     "readOnly": false,
@@ -269,7 +281,9 @@
   {
     "name": "open_page",
     "command": "open",
-    "positional": "page",
+    "positional": [
+      "page"
+    ],
     "title": "Open a page",
     "description": "Show a page in the app's window, for the user to look at.",
     "readOnly": false,
@@ -375,6 +389,363 @@
           "description": "Count only commits a merged pull request introduced, on the pages that can."
         }
       },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "read_settings",
+    "command": "settings",
+    "positional": [
+      "search"
+    ],
+    "title": "Read the settings",
+    "description": "Every setting in the app with its current value, what it can be and what it does: appearance, chart colours, organisations, filters, sync, and how each page's charts are drawn. Read it before change_setting.",
+    "readOnly": true,
+    "input": {
+      "type": "object",
+      "properties": {
+        "search": {
+          "type": "string",
+          "description": "Only settings that mention this, such as contributors or sync."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "change_setting",
+    "command": "set",
+    "positional": [
+      "name",
+      "value"
+    ],
+    "title": "Change a setting",
+    "description": "Change one setting, exactly as the user changing it in the app would: it takes effect at once and is remembered. Answers with the value before and after, so it can be put back. Only change what the user asked for.",
+    "readOnly": false,
+    "input": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The setting's name, from read_settings."
+        },
+        "value": {
+          "type": [
+            "string",
+            "number",
+            "boolean",
+            "array"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "The new value. For a list, all of it, or with how the entries to add or remove. Not needed for reset."
+        },
+        "how": {
+          "type": "string",
+          "enum": [
+            "set",
+            "add",
+            "remove",
+            "reset"
+          ],
+          "description": "set replaces the value (the default). add and remove change a list's entries. reset goes back to the app's default."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "saved_selections",
+    "command": "selections",
+    "positional": [
+      "action",
+      "name"
+    ],
+    "title": "Saved selections",
+    "description": "The user's named selections of repositories or people, which the filters accept as saved:<name>. save makes one, or replaces the one with that name; without members it saves what is selected in the app.",
+    "readOnly": false,
+    "destructive": true,
+    "input": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "save",
+            "rename",
+            "delete"
+          ],
+          "description": "What to do."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "repos",
+            "people"
+          ],
+          "description": "What the selection is of."
+        },
+        "name": {
+          "type": "string",
+          "description": "The selection's name."
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "For save: repositories or people, as set_filters takes them."
+        },
+        "new_name": {
+          "type": "string",
+          "description": "For rename."
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "contributor_mappings",
+    "command": "mappings",
+    "positional": [
+      "action"
+    ],
+    "title": "Contributor mappings",
+    "description": "Which GitHub account each Git author is, for line ownership. list gives the authors GitHub could not match, busiest first, and the ones matched by hand. map says whose an email is; an author with no email is mapped by git_name within one repo. The login is checked with GitHub.",
+    "readOnly": false,
+    "destructive": true,
+    "input": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "map",
+            "remove"
+          ],
+          "description": "What to do."
+        },
+        "email": {
+          "type": "string",
+          "description": "The Git author's email."
+        },
+        "git_name": {
+          "type": "string",
+          "description": "The Git author's name, when there is no email. Needs repo."
+        },
+        "repo": {
+          "type": "string",
+          "description": "The repository that name is in."
+        },
+        "login": {
+          "type": "string",
+          "description": "For map: the GitHub login it belongs to."
+        },
+        "accept_conflict": {
+          "type": "boolean",
+          "description": "For map: go ahead when GitHub itself matches the email to several accounts."
+        },
+        "search": {
+          "type": "string",
+          "description": "For list: only authors whose name, email or login contains this."
+        },
+        "all": {
+          "type": "boolean",
+          "description": "For list: include the authors GitHub matched."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "description": "For list: how many. 50 unless given."
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "chart_colours",
+    "command": "colours",
+    "positional": [
+      "action",
+      "colour"
+    ],
+    "title": "Chart colours",
+    "description": "The palette charts draw from, and the colours chosen for particular repositories and people. give and take-back set one repository's, person's or referrer's colour; take-back-all forgets all of those; share-out hands the rest out again, busiest first. add, edit and remove change the palette, and restore-palette goes back to the built-in one. The colour-mode setting decides how charts use them.",
+    "readOnly": false,
+    "destructive": true,
+    "input": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "give",
+            "take-back",
+            "take-back-all",
+            "share-out",
+            "add",
+            "edit",
+            "remove",
+            "restore-palette"
+          ],
+          "description": "What to do."
+        },
+        "colour": {
+          "type": "string",
+          "description": "A palette colour, by name. For add, what to call the new one."
+        },
+        "repo": {
+          "type": "string",
+          "description": "For give and take-back: a repository."
+        },
+        "person": {
+          "type": "string",
+          "description": "For give and take-back: a login."
+        },
+        "referrer": {
+          "type": "string",
+          "description": "For give and take-back: a traffic referrer."
+        },
+        "light": {
+          "type": "string",
+          "description": "For add and edit: its hex in light themes. On add, a missing one is worked out from the other."
+        },
+        "dark": {
+          "type": "string",
+          "description": "For add and edit: its hex in dark themes."
+        },
+        "new_name": {
+          "type": "string",
+          "description": "For edit: what to call it now."
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "For add and edit: its place in the palette, from 1."
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "themes",
+    "command": "themes",
+    "positional": [
+      "action",
+      "id"
+    ],
+    "title": "Themes",
+    "description": "The app's colour themes. search looks for VS Code themes on Open VSX and install adds one of those by its id; import adds one from JSON, either a VS Code theme or one from export; remove deletes an added one. The theme setting picks which is used.",
+    "readOnly": false,
+    "destructive": true,
+    "input": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "search",
+            "install",
+            "import",
+            "export",
+            "remove"
+          ],
+          "description": "What to do."
+        },
+        "id": {
+          "type": "string",
+          "description": "A theme's id from list, or an extension's from search."
+        },
+        "search": {
+          "type": "string",
+          "description": "For search: what to look for."
+        },
+        "json": {
+          "type": "string",
+          "description": "For import: the theme file's contents."
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "maintenance",
+    "command": "maintain",
+    "positional": [
+      "action"
+    ],
+    "title": "Maintenance",
+    "description": "The jobs in the app's settings. sync-problems lists data a sync could not finish, and retry-sync-problems fetches it again. check-for-update and install-update update the app, and restart starts it again to apply that. clear-cache deletes the synced analytics, which take a full sync to fetch again, and needs confirm.",
+    "readOnly": false,
+    "destructive": true,
+    "input": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "sync-problems",
+            "retry-sync-problems",
+            "check-for-update",
+            "install-update",
+            "restart",
+            "clear-cache"
+          ],
+          "description": "What to do."
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "For clear-cache: the user has agreed to it."
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "backup",
+    "command": "backup",
+    "positional": [
+      "file"
+    ],
+    "title": "Back up the app",
+    "description": "Save everything the app holds, except the GitHub token, to one file. Restoring one is done in the app, under Settings.",
+    "readOnly": false,
+    "input": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string",
+          "description": "Where to save it: a full path that does not exist yet."
+        }
+      },
+      "required": [
+        "file"
+      ],
       "additionalProperties": false
     }
   },

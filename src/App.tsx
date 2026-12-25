@@ -48,7 +48,7 @@ function Shell() {
   const boot = useApp((s) => s.boot);
   const token = useApp((s) => s.token);
   const orgs = useApp((s) => s.orgs);
-  const { page, settingsSub, lastContentPage, navigate, openSettings } = useNav();
+  const { page, settingsSub, lastContentPage, viewStamp, navigate, openSettings } = useNav();
 
   useEffect(() => {
     void boot();
@@ -122,14 +122,14 @@ function Shell() {
             Not React's <Activity>: revealing that re-runs every effect, and the
             charts re-registering each series took most of a second. */}
         <div
-          key={contentPage}
+          key={`${contentPage}:${viewStamp}`}
           inert={page === "settings"}
           className={page === "settings" ? "absolute inset-0 flex flex-col" : "flex min-h-0 flex-1 flex-col"}
           style={page === "settings" ? { contentVisibility: "hidden" } : undefined}
         >
           <Page page={contentPage} settingsSub={settingsSub} />
         </div>
-        {page === "settings" ? <Page page="settings" settingsSub={settingsSub} /> : null}
+        {page === "settings" ? <Page key={viewStamp} page="settings" settingsSub={settingsSub} /> : null}
       </main>
     </div>
   );
