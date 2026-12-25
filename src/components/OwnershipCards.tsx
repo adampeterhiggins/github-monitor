@@ -13,7 +13,7 @@ import { BySwitch, RepoMark, useBy, type By } from "./BySwitch";
 import { TimelineArea, type TimelineShape } from "./charts";
 import { useLegendSelection } from "./legendSelection";
 import {
-  Button, Card, ChartHeight, DataTable, DropdownRow, EmptyState, ExpandButton, FilterPopover, LabeledControl, MenuButton, Modal, Segmented,
+  Button, Card, ChartHeight, DataTable, DropdownRow, EmptyState, ExpandButton, FilterPopover, LabeledControl, MenuButton, Modal, SaveChartButton, Segmented,
   Spinner, WhenVisible, full, type Column,
 } from "./ui";
 
@@ -331,6 +331,7 @@ const OwnershipCard = memo(function OwnershipCard({ summary, rank, chart, view, 
             <span className="text-ink-secondary">{others}</span>
           </div>
         </div>
+        <SaveChartButton name={source.name} />
         <ExpandButton onClick={() => setExpanded(true)} label={`Expand ${source.name}`} />
         {menu}
       </div>

@@ -55,6 +55,7 @@ writeFileSync(entry, `
   export { getOrgs, getToken, setToken } from ${src("auth.ts")};
   export { useNav } from ${src("state/nav.ts")};
   export { loadEntityColors } from ${src("state/entityColors.ts")};
+  export { chartFileName, pickChart, settleMedia } from ${src("chartImage.ts")};
   export { checkArguments } from ${src("agent/validate.ts")};
   export { buildScope } from ${src("scope.ts")};
   export { splitStatements } from ${src("db/index.ts")};
@@ -135,6 +136,7 @@ const pass = (name) => console.log(`PASS  ${name}`);
   const offered = (name) => tools.find((t) => t.name === name).input.properties.page.enum;
   assert.deepEqual([...offered("read_page")].sort(), [...pages].sort());
   for (const name of ["open_page", "screenshot"]) assert.deepEqual([...offered(name)].sort(), [...pages, ...settings].sort());
+  assert.deepEqual([...offered("save_chart")].sort(), [...pages].sort());
   pass("tools.json offers exactly the app's pages");
 }
 
@@ -238,6 +240,25 @@ const saved = [{ kind: "repos", name: "Core", values: [1, 99] }, { kind: "contri
   assert.throws(() => check("read_page", { page: "pulse", limit: 0 }), /between 1 and 1000/);
   assert.throws(() => check("toString", {}), /Unknown request/);
   pass("arguments are held to the schema");
+}
+
+{
+  const names = ["Commits over time", "ada", "Ada-Lovelace", "Pull requests opened"];
+  assert.equal(lib.pickChart(names, "ADA"), 1, "a whole name beats a part of one");
+  assert.equal(lib.pickChart(names, "opened"), 3);
+  assert.throws(() => lib.pickChart(names, "o"), /More than one chart/);
+  assert.throws(() => lib.pickChart(names, "merged"), /Charts on this page: Commits over time; ada/);
+  assert.throws(() => lib.pickChart(names, " "), /No chart matches/);
+  assert.throws(() => lib.pickChart([], "x"), /no charts/);
+  const on = new Date("2026-01-31T12:00:00Z");
+  assert.equal(lib.chartFileName("People × repositories", on), "people-repositories-2026-01-31.png");
+  assert.equal(lib.chartFileName("../acme/api", on), "acme-api-2026-01-31.png");
+  assert.equal(lib.chartFileName("…", on), "chart-2026-01-31.png");
+  assert.equal(
+    lib.settleMedia("a{b:c}@media (min-width: 9px){a{b:d}}.x{@media (hover: hover) {b:e}}", (q) => q === "(min-width: 9px)"),
+    "a{b:c}@media all{a{b:d}}.x{@media not all{b:e}}",
+  );
+  pass("charts by name, and what a saved one is called");
 }
 
 /* ── Settings ─────────────────────────────────────────────────────────────── */

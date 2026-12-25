@@ -1668,10 +1668,12 @@ export function HeatMatrix({
 
   return (
     <div
+      data-whole
       className={offered != null ? "flex flex-col" : undefined}
       style={offered != null ? { height: offered } : undefined}
     >
       <div
+        data-whole
         className={offered != null ? "min-h-0 flex-1 overflow-auto" : "overflow-auto"}
         style={offered == null ? { maxHeight } : undefined}
         onMouseLeave={hide}
