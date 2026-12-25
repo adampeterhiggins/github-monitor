@@ -517,8 +517,13 @@ T(
   T("incremental refresh leaves an empty archived repository alone",
     everyEndpoint.every((e) => !sync.shouldFetchIncrementally(
       e, { status: "empty", lastOkAt: null, lastAttemptAt: okCheckpoint.lastAttemptAt }, archived)));
-  T("a repository archived since its checkpoint gets one final refresh",
+  T("a repository pushed to and archived since its checkpoint gets one final refresh",
     everyEndpoint.every((e) => sync.shouldFetchIncrementally(e, okCheckpoint, { ...changedRepo, archived: true })));
+  const archivedOnly = { ...changedRepo, pushed_at: quietRepo.pushed_at, archived: true };
+  const due = everyEndpoint.filter((e) => sync.shouldFetchIncrementally(e, okCheckpoint, archivedOnly));
+  T("archiving alone does not refetch what only a push can change",
+    JSON.stringify([...due].sort()) === JSON.stringify(["actions", "community", "forks", "pulse", "traffic"]),
+    due.join(", "));
   T("incremental refresh still finishes outstanding work on an archived repository",
     everyEndpoint.every((e) =>
       sync.shouldFetchIncrementally(e, undefined, archived) &&

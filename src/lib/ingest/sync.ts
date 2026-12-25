@@ -173,7 +173,8 @@ const PUSH_DRIVEN_ENDPOINTS: ReadonlySet<EndpointId> = new Set([
  *
  * An archived repository is read-only, so once a pair has finished there is
  * nothing more to fetch, whatever the endpoint. Archiving moves `updated_at`, so
- * a pair last fetched before that still gets one final refresh.
+ * a pair last fetched before that still gets one final refresh, unless only a
+ * push can change it: archiving leaves `pushed_at` alone, and its data with it.
  */
 export function shouldFetchIncrementally(
   endpoint: EndpointId,
@@ -181,7 +182,7 @@ export function shouldFetchIncrementally(
   repo: Pick<GhRepo, "pushed_at" | "updated_at"> & Partial<Pick<GhRepo, "archived">>,
 ): boolean {
   if (repo.archived && (state?.status === "ok" || state?.status === "empty")) {
-    return changedSince(repo.updated_at, state.lastAttemptAt ?? state.lastOkAt);
+    return changedSince(changeTime(endpoint, repo), state.lastAttemptAt ?? state.lastOkAt);
   }
   if (endpoint === "line_ownership") return true;
   if (!state) return true;
@@ -194,10 +195,14 @@ export function shouldFetchIncrementally(
   if (!checkpoint) return true;
   if (!PUSH_DRIVEN_ENDPOINTS.has(endpoint)) return true;
 
-  const changedAt = endpoint === "community" || endpoint === "forks"
-    ? repo.updated_at
-    : repo.pushed_at ?? repo.updated_at;
-  return changedSince(changedAt, checkpoint);
+  return changedSince(changeTime(endpoint, repo), checkpoint);
+}
+
+/** The repository timestamp that moves whenever this endpoint's data can have changed. */
+function changeTime(endpoint: EndpointId, repo: Pick<GhRepo, "pushed_at" | "updated_at">): string {
+  const pushOnly = endpoint === "line_ownership" ||
+    (PUSH_DRIVEN_ENDPOINTS.has(endpoint) && endpoint !== "community" && endpoint !== "forks");
+  return pushOnly ? repo.pushed_at ?? repo.updated_at : repo.updated_at;
 }
 
 function changedSince(changedAt: string, checkpoint: string | null): boolean {
