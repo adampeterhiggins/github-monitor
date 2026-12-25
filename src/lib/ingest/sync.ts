@@ -8,6 +8,7 @@ import {
 } from "../github/client";
 import * as api from "../github/endpoints";
 import { recordSync, setMeta, type SyncStatus } from "../db";
+import { currentOwnershipHistoryRepoIds } from "../db/lineOwnership";
 import { commitLogBackfillRepoIds, completeCommitLogRepoIds } from "../db/queries";
 import * as write from "./writers";
 import { syncOwnershipRepo } from "./lineOwnership";
@@ -169,12 +170,19 @@ const PUSH_DRIVEN_ENDPOINTS: ReadonlySet<EndpointId> = new Set([
  * 14-day snapshot which must be sampled every run. The remaining endpoints do
  * not expose a `since` parameter, so the repository timestamps from the cheap
  * inventory request are used to avoid downloading unchanged payloads.
+ *
+ * An archived repository is read-only, so once a pair has finished there is
+ * nothing more to fetch, whatever the endpoint. Archiving moves `updated_at`, so
+ * a pair last fetched before that still gets one final refresh.
  */
 export function shouldFetchIncrementally(
   endpoint: EndpointId,
   state: IncrementalState | undefined,
-  repo: Pick<GhRepo, "pushed_at" | "updated_at">,
+  repo: Pick<GhRepo, "pushed_at" | "updated_at"> & Partial<Pick<GhRepo, "archived">>,
 ): boolean {
+  if (repo.archived && (state?.status === "ok" || state?.status === "empty")) {
+    return changedSince(repo.updated_at, state.lastAttemptAt ?? state.lastOkAt);
+  }
   if (endpoint === "line_ownership") return true;
   if (!state) return true;
   if (state.status === "pending" || state.status === "error") return true;
@@ -189,8 +197,12 @@ export function shouldFetchIncrementally(
   const changedAt = endpoint === "community" || endpoint === "forks"
     ? repo.updated_at
     : repo.pushed_at ?? repo.updated_at;
+  return changedSince(changedAt, checkpoint);
+}
+
+function changedSince(changedAt: string, checkpoint: string | null): boolean {
   const changed = Date.parse(changedAt);
-  const checked = Date.parse(checkpoint);
+  const checked = checkpoint ? Date.parse(checkpoint) : Number.NaN;
   // Unknown timestamps must fail open: an extra request is safer than stale data.
   // Apply the same overlap used by time-filtered endpoints to close the small
   // fetch-to-checkpoint race. At worst this repeats one payload on the next run.
@@ -241,6 +253,10 @@ export interface SyncOptions {
    * Without it, every non-archived repo (plus archived ones with `includeArchived`).
    */
   repoIds?: number[];
+  /**
+   * Refresh archived repositories like any other. Otherwise an incremental run
+   * skips whatever an archived repository has already finished.
+   */
   includeArchived?: boolean;
   /** Skip repos with no pushes since this ISO date. */
   activeSince?: string | null;
@@ -359,6 +375,7 @@ interface RepoTarget {
   fullName: string;
   hasCommits: boolean;
   canPush: boolean;
+  archived: boolean;
 }
 
 /**
@@ -517,6 +534,7 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
       // A zero-byte repo has no commits, so an empty stats payload is real, not pending.
       hasCommits: (r.size ?? 0) > 0 && r.pushed_at != null,
       canPush: r.permissions?.push === true,
+      archived: r.archived === true,
     }));
 
   if (cancelled()) {
@@ -563,7 +581,8 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
     if (mode === "full") return true;
     if (mode === "resume") return !shouldSkip(state?.status, mode);
     const source = repoById.get(repo.id);
-    return source ? shouldFetchIncrementally(endpoint, state, source) : true;
+    if (!source) return true;
+    return shouldFetchIncrementally(endpoint, state, includeArchived ? { ...source, archived: false } : source);
   };
 
   /**
@@ -705,9 +724,18 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
       })
     : [];
 
+  // Finished archived repositories are otherwise left alone, so ownership history
+  // from an older format would never be upgraded. Read those once more.
+  const archivedIds = targets.filter((repo) => repo.archived).map((repo) => repo.id);
+  const currentOwnership = endpoints.includes("line_ownership") && mode === "incremental"
+    ? new Set(await currentOwnershipHistoryRepoIds(db, archivedIds))
+    : new Set<number>();
+  const upgradesOwnership = (repo: RepoTarget) =>
+    mode === "incremental" && repo.archived && !currentOwnership.has(repo.id);
+
   const ownershipTargets = endpoints.includes("line_ownership")
     ? targets.filter((repo) => {
-        if (needsFetch(repo, "line_ownership")) return true;
+        if (needsFetch(repo, "line_ownership") || upgradesOwnership(repo)) return true;
         skipped++;
         return false;
       })
@@ -826,7 +854,9 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
     if (!endpoints.includes("dependencies") || cancelled()) return;
     // Each payload restates only its own repositories, so another owner's
     // alerts are never cleared by this one's response.
-    const ownerTargets = targets.filter((repo) => repo.owner === org);
+    // Finished archived repositories keep the alerts they have.
+    const ownerTargets = targets.filter((repo) =>
+      repo.owner === org && (!repo.archived || includeArchived || needsFetch(repo, "dependencies")));
     if (!ownerTargets.length) return;
     try {
       if (kindOf.get(org) === "user") {

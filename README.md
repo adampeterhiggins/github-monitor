@@ -123,8 +123,8 @@ and the app says so rather than rendering blank charts.
 ## Line ownership
 
 Line ownership is included in **Settings & sync → Sync now / Sync changes** by
-default. It runs for the same selected repositories as the other analytics, with
-the same archived-repository controls. **Full re-sync** rebuilds all selected
+default. It runs for the same selected repositories as the other analytics, and
+likewise skips archived ones it has finished. **Full re-sync** rebuilds all selected
 ownership snapshots, and **Resume** retries unfinished repositories.
 
 The first sync downloads full Git history using the saved GitHub token. Subsequent
@@ -542,13 +542,17 @@ Sync** offers:
 - **Sync changes** — the normal refresh. Actions, pull requests and issues start
   from their own last-successful checkpoint (with a small overlap so boundary
   events cannot be missed). Commit statistics and repository snapshots are only
-  downloaded for repositories changed since that endpoint last succeeded.
+  downloaded for repositories changed since that endpoint last succeeded. An
+  archived repository is read-only, so once an endpoint has finished for it that
+  endpoint is skipped. A repository archived since its last sync gets one final
+  refresh, and unfinished or outdated data is still completed. Tick **Include
+  archived repositories** (off by default) to refresh them like any other.
 - **Full re-sync** — explicitly ignores every checkpoint and re-fetches everything.
   This is mainly for recovery and for changed token permissions.
 
 Traffic is the intentional exception: GitHub only retains its rolling 14-day
-window, so it is sampled every time. PR and issue pagination is ordered by update
-time rather than creation time; this ensures an older item that was merged, closed,
+window, so it is sampled every time (except for finished archived repositories). PR and
+issue pagination is ordered by update time rather than creation time; this ensures an older item that was merged, closed,
 or commented on after the previous sync is refreshed without walking the full
 history. Endpoints which GitHub only exposes as aggregate snapshots still return a
 complete payload when their repository has changed, but unchanged repositories no

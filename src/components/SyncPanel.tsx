@@ -20,6 +20,8 @@ import { Button, Callout, Card, CardHeader, Checkbox, DataTable, OnlyButton, Spi
 const ENDPOINT_KEY = "github-monitor.syncEndpoints";
 /** Every dimension that existed when the selection was saved. */
 const KNOWN_ENDPOINTS_KEY = "github-monitor.syncEndpointsKnown";
+/** Not `syncIncludeArchived`: an older checkbox used that key, and this one starts off. */
+const ARCHIVED_KEY = "github-monitor.syncRefreshArchived";
 /** What a selection saved before the known list was recorded could have chosen from. */
 const ENDPOINTS_BEFORE_KNOWN: EndpointId[] = ALL_ENDPOINTS.filter((id) => id !== "commits");
 
@@ -59,6 +61,7 @@ export function SyncPanel({ compact: compactView = false }: { compact?: boolean 
   const refreshRepos = useApp((s) => s.refreshRepos);
   const queryClient = useQueryClient();
   const [selectedEndpoints, setSelectedEndpoints] = useState<EndpointId[]>(storedEndpoints);
+  const [includeArchived, setIncludeArchived] = useState(() => localStorage.getItem(ARCHIVED_KEY) === "true");
   const [fatal, setFatal] = useState<string | null>(null);
 
   // Repositories of paused owners stay selected for the pages, but no sync
@@ -87,6 +90,7 @@ export function SyncPanel({ compact: compactView = false }: { compact?: boolean 
         mode,
         endpoints: selectedEndpoints,
         repoIds: selectedRepoIds,
+        includeArchived,
         signal: controller.signal,
         onProgress: setSync,
       });
@@ -101,7 +105,7 @@ export function SyncPanel({ compact: compactView = false }: { compact?: boolean 
       finishSync(controller);
       setSyncing(false);
     }
-  }, [db, token, orgs, selectedEndpoints, selectedRepoIds, setSync, setSyncing, refreshRepos, reloadSyncTime, queryClient, work]);
+  }, [db, token, orgs, selectedEndpoints, selectedRepoIds, includeArchived, setSync, setSyncing, refreshRepos, reloadSyncTime, queryClient, work]);
 
   const cancel = () => cancelSync();
 
@@ -109,6 +113,10 @@ export function SyncPanel({ compact: compactView = false }: { compact?: boolean 
     localStorage.setItem(ENDPOINT_KEY, JSON.stringify(ids));
     localStorage.setItem(KNOWN_ENDPOINTS_KEY, JSON.stringify(ALL_ENDPOINTS));
     setSelectedEndpoints(ids);
+  };
+  const applyArchived = (value: boolean) => {
+    localStorage.setItem(ARCHIVED_KEY, String(value));
+    setIncludeArchived(value);
   };
   const canSync = Boolean(db && token && orgs.length && selectedRepoIds.length > 0 && selectedEndpoints.length > 0);
 
@@ -290,6 +298,19 @@ export function SyncPanel({ compact: compactView = false }: { compact?: boolean 
                   )}
                 </div>
               ))}
+            </div>
+            <div className="mt-3 border-t border-hairline px-1.5 pt-3">
+              <Checkbox
+                checked={includeArchived}
+                disabled={syncing}
+                onChange={applyArchived}
+                label="Include archived repositories"
+              />
+              <p className="mt-1 pl-[22px] text-[11px] leading-relaxed text-ink-muted">
+                Archived repositories are read-only, so Sync changes skips the selected ones once they
+                have fully synced. Tick this to check them again every time. A full re-sync always
+                includes them.
+              </p>
             </div>
           </div>
 
