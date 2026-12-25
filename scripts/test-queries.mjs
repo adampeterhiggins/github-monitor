@@ -509,6 +509,22 @@ T(
     changedRepo,
   ),
 );
+{
+  const everyEndpoint = sync.ALL_ENDPOINTS;
+  const archived = { ...quietRepo, archived: true };
+  T("incremental refresh leaves a fully synced archived repository alone",
+    everyEndpoint.every((e) => !sync.shouldFetchIncrementally(e, okCheckpoint, archived)));
+  T("incremental refresh leaves an empty archived repository alone",
+    everyEndpoint.every((e) => !sync.shouldFetchIncrementally(
+      e, { status: "empty", lastOkAt: null, lastAttemptAt: okCheckpoint.lastAttemptAt }, archived)));
+  T("a repository archived since its checkpoint gets one final refresh",
+    everyEndpoint.every((e) => sync.shouldFetchIncrementally(e, okCheckpoint, { ...changedRepo, archived: true })));
+  T("incremental refresh still finishes outstanding work on an archived repository",
+    everyEndpoint.every((e) =>
+      sync.shouldFetchIncrementally(e, undefined, archived) &&
+      sync.shouldFetchIncrementally(e, { ...okCheckpoint, status: "error" }, archived) &&
+      sync.shouldFetchIncrementally(e, { ...okCheckpoint, status: "pending" }, archived)));
+}
 T(
   "incremental refresh fetches never-recorded work",
   sync.shouldFetchIncrementally("contributors", undefined, quietRepo),

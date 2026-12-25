@@ -225,6 +225,17 @@ export async function ownershipHistoryCovers(db: Db, repoId: number, revision: s
     && state.visibleGeneration === state.buildingGeneration && state.target === revision;
 }
 
+/** Repositories whose ownership history is already in the current format. */
+export async function currentOwnershipHistoryRepoIds(db: Db, repoIds: readonly number[]): Promise<number[]> {
+  if (!repoIds.length) return [];
+  const p = new Params();
+  const rows = await db.select<Array<{ repo_id: number }>>(
+    `SELECT repo_id FROM line_ownership_history_gen
+     WHERE format >= ${p.add(HISTORY_FORMAT)} AND repo_id IN ${p.in(repoIds)}`, p.values,
+  );
+  return rows.map((row) => Number(row.repo_id));
+}
+
 /** Start a new generation. The visible one, or legacy rows, stay on screen until it completes. */
 export async function beginHistoryGeneration(db: Db, repoId: number, engine: string): Promise<number> {
   return withWriteLock(async () => {

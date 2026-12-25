@@ -754,6 +754,23 @@ try {
   assert.equal((await lib.ownershipRevisions(sdb, [3]))[0].hasReport, true, "an archived repository chosen by id is synced");
   pass("sync: reset on rewrite, verification against the HEAD scan, replay falls back to blame, explicit archived selection");
 
+  preparations = 0;
+  const archivedRun = await lib.runSync({ ...syncOptions, repoIds: [2, 3] });
+  assert.equal(preparations, 1, "a finished archived repository is not even checked by an incremental sync");
+  assert.equal(archivedRun.skipped, 1);
+  preparations = 0;
+  await lib.runSync({ ...syncOptions, repoIds: [2, 3], includeArchived: true });
+  assert.equal(preparations, 2, "including archived repositories checks them like any other");
+  preparations = 1;
+  sdb.sqlite.exec("UPDATE line_ownership_history_gen SET format = 1 WHERE repo_id = 3");
+  await lib.runSync({ ...syncOptions, repoIds: [3] });
+  assert.equal(preparations, 2, "ownership history from an older format is upgraded");
+  await lib.runSync({ ...syncOptions, repoIds: [3] });
+  assert.equal(preparations, 2, "once");
+  await lib.runSync({ ...syncOptions, repoIds: [3], mode: "full" });
+  assert.equal(preparations, 3, "a full re-sync still reads archived repositories");
+  pass("sync: finished archived repositories are left to a full re-sync");
+
   {
     const byOrg = {
       org: repos.slice(0, 1),
@@ -794,16 +811,18 @@ try {
       dependency: { package: { ecosystem: "npm", name: "left-pad" } },
       security_advisory: { ghsa_id: "GHSA-1", severity: "high", summary: "bad" } };
     const requested = [];
+    const byAccount = { archived: false };
+    const listing = (extra = {}) => [{ ...repos[0], ...extra, archived: byAccount.archived }];
     const previousHttp = globalThis.__http;
     globalThis.__http = async (url) => {
       const path = new URL(String(url)).pathname;
       requested.push(path);
-      if (path === "/orgs/org/repos") return json(repos.slice(0, 1));
+      if (path === "/orgs/org/repos") return json(listing());
       if (path.startsWith("/orgs/org/dependabot")) return json([]);
       if (path.startsWith("/orgs/")) return json({ message: "Not Found" }, 404);
       if (path === "/user") return json({ login: "Me" });
-      if (path === "/user/repos") return json([{ ...repos[0], id: 21, full_name: "Me/secret" }]);
-      if (path === "/users/pal/repos") return json([{ ...repos[0], id: 31, full_name: "pal/public" }]);
+      if (path === "/user/repos") return json(listing({ id: 21, full_name: "Me/secret" }));
+      if (path === "/users/pal/repos") return json(listing({ id: 31, full_name: "pal/public" }));
       if (path.startsWith("/users/")) return json({ message: "Not Found" }, 404);
       if (path.endsWith("/dependabot/alerts")) return json([alert]);
       if (path.endsWith("/dependency-graph/sbom")) return json({ message: "Not Found" }, 404);
@@ -825,6 +844,16 @@ try {
       /nobody/,
       "a login that is neither an organisation nor a user still fails by name",
     );
+    byAccount.archived = true;
+    requested.length = 0;
+    await lib.runSync({ db: udb, token: "fixture-token", orgs: ["org", "me", "pal"],
+      endpoints: ["dependencies"], repoIds: [1, 21, 31] });
+    assert.ok(!requested.some((p) => p.includes("/dependabot") || p.includes("/dependency-graph")),
+      "finished archived repositories are not asked for dependencies or alerts");
+    assert.equal(udb.sqlite.prepare("SELECT count(*) n FROM dependabot_alerts").get().n, 2, "and keep the alerts they have");
+    await lib.runSync({ db: udb, token: "fixture-token", orgs: ["org", "me", "pal"],
+      endpoints: ["dependencies"], repoIds: [1, 21, 31], includeArchived: true });
+    assert.ok(requested.some((p) => p.includes("/dependabot")), "unless archived repositories are included");
     globalThis.__http = previousHttp;
     pass("sync: user accounts are inventoried alongside organisations");
   }
