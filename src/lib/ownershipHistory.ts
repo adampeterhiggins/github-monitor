@@ -140,7 +140,7 @@ export function resolveOwnershipPeople(
   return { index, personOf };
 }
 
-interface Events {
+export interface OwnershipLevelEvents {
   /** Day index relative to the repository's own days array. */
   days: Int32Array;
   keys: Int32Array;
@@ -172,7 +172,7 @@ class EventBuffer {
 }
 
 /** Turn a sequence of full levels into changes. Negative when someone's lines disappear. */
-function levelsToEvents(count: number, levelOn: (day: number) => Map<number, number>): Events {
+function levelsToEvents(count: number, levelOn: (day: number) => Map<number, number>): OwnershipLevelEvents {
   const out = new EventBuffer();
   let previous = new Map<number, number>();
   for (let d = 0; d < count; d++) {
@@ -187,10 +187,10 @@ function levelsToEvents(count: number, levelOn: (day: number) => Map<number, num
   return out;
 }
 
-const personEventCache = new WeakMap<NormalizedRepoHistory, { identity: HistoryIdentity; events: Events }>();
+const personEventCache = new WeakMap<NormalizedRepoHistory, { identity: HistoryIdentity; events: OwnershipLevelEvents }>();
 
 /** Per-person level changes. Independent of the selection, so contributor changes reuse them. */
-function personEvents(history: NormalizedRepoHistory, identity: HistoryIdentity): Events {
+export function personEvents(history: NormalizedRepoHistory, identity: HistoryIdentity): OwnershipLevelEvents {
   const cached = personEventCache.get(history);
   if (cached?.identity === identity) return cached.events;
   const personOf = identity.personOf.get(history.repoId) ?? new Map<number, number>();
@@ -214,7 +214,7 @@ function personEvents(history: NormalizedRepoHistory, identity: HistoryIdentity)
 }
 
 /** Physical lines with at least one selected person, as one key. */
-function totalEvents(history: NormalizedRepoHistory, identity: HistoryIdentity, selection: ReadonlySet<number> | null, key: number): Events {
+export function totalEvents(history: NormalizedRepoHistory, identity: HistoryIdentity, selection: ReadonlySet<number> | null, key: number): OwnershipLevelEvents {
   const personOf = identity.personOf.get(history.repoId) ?? new Map<number, number>();
   return levelsToEvents(history.days.length, (d) => {
     let lines = 0;
@@ -259,7 +259,7 @@ export function projectOwnershipHistory(
   const labels: string[] = [];
   /** Whose colour each key wears; none for the single total. */
   const entities: EntityRef[] = [];
-  const perRepo: Array<{ history: NormalizedRepoHistory; events: Events; include: ((key: number) => boolean) | null }> = [];
+  const perRepo: Array<{ history: NormalizedRepoHistory; events: OwnershipLevelEvents; include: ((key: number) => boolean) | null }> = [];
   if (split === "people") {
     for (const person of identity.index.people) {
       keyNames.push(person.key);

@@ -16,6 +16,8 @@ import { HeatMatrix, RankedBars, TimelineArea, type TimelineShape } from "./char
 import { BySwitch, useBy } from "./BySwitch";
 import { useLegendSelection } from "./legendSelection";
 import { ColorModeControl } from "./ColorModeControl";
+import { OwnershipCards, useOwnershipCards } from "./OwnershipCards";
+import { EntityColorScope } from "../lib/viz/useEntityColors";
 import { Button, ChartCard, Checkbox, DataTable, FilterPopover, LabeledControl, Segmented, SeriesLimitSlider, Slider, Spinner, full, parseSeriesLimit } from "./ui";
 
 type Summary = OwnershipSummary;
@@ -173,12 +175,13 @@ const HistoryPlot = memo(function HistoryPlot({
 });
 
 /**
- * Daily first-parent history. People are resolved to GitHub accounts once per
- * repository selection and account revision; the contributor selection, split,
- * period and shape reuse that work. The table always holds exact periods; only the
- * plot is coarsened to what its width can show.
+ * Daily first-parent history: the chart across everything selected, then a card
+ * per person or repository that follows its view and zoom. People are resolved to
+ * GitHub accounts once per repository selection and account revision; the
+ * contributor selection, split, period and shape reuse that work. The table always
+ * holds exact periods; only the plot is coarsened to what its width can show.
  */
-export function OwnershipHistoryChart({ histories, selectedLogins, repositories, accounts, loading, window }: {
+export function OwnershipHistoryChart({ histories, selectedLogins, repositories, accounts, loading, window, avatars, onInspect }: {
   histories: readonly NormalizedRepoHistory[];
   selectedLogins: readonly string[];
   repositories: Array<{ id: number; name: string }>;
@@ -186,6 +189,10 @@ export function OwnershipHistoryChart({ histories, selectedLogins, repositories,
   loading?: boolean;
   /** The page's period. Null shows all history. */
   window?: { fromMs: number; toMs: number } | null;
+  /** Lowercased login to avatar, for the person cards. */
+  avatars?: ReadonlyMap<string, string>;
+  /** Opens a repository's files, languages and ages. */
+  onInspect?: (repoId: number) => void;
 }) {
   const [shape, setShape] = useState<TimelineShape>(() => storedChoice("github-monitor.ownership.shape", ["bar", "area", "line"], "area"));
   const [split, setSplit] = useState<OwnershipHistorySplit>(() => storedChoice("github-monitor.ownership.split", ["people", "repository", "total"], "people"));
@@ -258,6 +265,9 @@ export function OwnershipHistoryChart({ histories, selectedLogins, repositories,
     () => zoom ? periodRows.filter((row) => row.week >= zoom.from && row.week <= zoom.to) : periodRows,
     [periodRows, zoom],
   );
+  /** What is on screen, by its first and last bucket. The cards draw and count the same stretch. */
+  const visibleFrom = visibleRows[0]?.week ?? null;
+  const visibleTo = visibleRows[visibleRows.length - 1]?.week ?? null;
   const budget = plotBudget(width, deferredShape);
   const plot = useMemo(
     // Changes sum across a coarse point; levels and averages keep the last value.
@@ -271,6 +281,13 @@ export function OwnershipHistoryChart({ histories, selectedLogins, repositories,
   const signedReading = isSignedReading(reading);
   const drawStack = isSignedReading(deferredReading) ? "overlaid" : deferredStack;
   const drawValues = isSignedReading(deferredReading) ? "total" : deferredValues;
+  const cardView = useMemo(() => ({
+    period: deferredPeriod, reading: deferredReading, rateWindow: deferredWindow, shape: deferredShape,
+    stackMode: drawStack, values: drawValues, limit: deferredLimit === "all" ? Number.POSITIVE_INFINITY : Number(deferredLimit),
+    yFit: yAxis === "fit", hideOther,
+  }), [deferredPeriod, deferredReading, deferredWindow, deferredShape, drawStack, drawValues, deferredLimit, yAxis, hideOther]);
+  const cards = useOwnershipCards({ histories, identity, selection, repoNames, from: visibleFrom, to: visibleTo, view: cardView });
+  const colorRefs = useMemo(() => [...series.flatMap((s) => s.entity ?? []), ...cards.colorRefs], [series, cards.colorRefs]);
   const unit = readingUnit(reading);
   const cellText = (n: number) =>
     unit === "percent" ? `${n > 0 ? "+" : ""}${full(Math.round(n))}%` : unit === "rate" ? (Math.round(n * 10) / 10).toLocaleString() : full(n);
@@ -310,43 +327,58 @@ export function OwnershipHistoryChart({ histories, selectedLogins, repositories,
   if (viewChanged.current.key !== viewKey) viewChanged.current = { key: viewKey, at: Date.now() };
   const animate = Date.now() - viewChanged.current.at < ANIMATION_WINDOW_MS
     && plot.rows.length * Math.max(1, series.length) <= MAX_ANIMATED_MARKS;
+  /** Shared with an expanded card, which follows the same view. */
+  const timelineControls = (
+    <>
+      <LabeledControl label="Reading">
+        <Segmented ariaLabel="Ownership reading" variant="bare" stretch value={reading} options={HISTORY_READINGS} onChange={chooseReading} />
+      </LabeledControl>
+      {usesWindow(reading) ? (
+        <LabeledControl label="Window">
+          <Slider ariaLabel="Trend window" min={RATE_WINDOW.min} max={RATE_WINDOW.max} value={rateWindow}
+            format={(n) => windowShort(n, period)}
+            onChange={(value) => remember("github-monitor.ownership.rateWindow", value, setRateWindow)} />
+        </LabeledControl>
+      ) : null}
+      <LabeledControl label="Period">
+        <Segmented ariaLabel="Aggregation period" variant="bare" stretch value={period} options={HISTORY_PERIODS} onChange={choosePeriod} />
+      </LabeledControl>
+      <Segmented ariaLabel="Chart shape" stretch value={shape} options={HISTORY_SHAPES} onChange={(value) => remember("github-monitor.ownership.shape", value, setShape)} />
+    </>
+  );
+  const yAxisControl = (
+    <LabeledControl label="Y axis">
+      <Segmented ariaLabel="Y axis range" variant="bare" stretch value={yAxis} options={Y_AXES} onChange={(value) => remember("github-monitor.ownership.yAxis", value, setYAxis)} />
+    </LabeledControl>
+  );
+  const seriesControls = (unsplit: boolean) => (
+    <>
+      <LabeledControl label="Show">
+        <SeriesLimitSlider value={seriesLimit} disabled={unsplit} onChange={(value) => remember("github-monitor.ownership.seriesLimit", value, setSeriesLimit)} />
+      </LabeledControl>
+      <ColorModeControl disabled={unsplit} />
+      <Checkbox checked={hideOther} disabled={unsplit || seriesLimit === "all"}
+        onChange={(value) => remember("github-monitor.ownership.hideOther", value, setHideOther)}
+        label={<span className="text-ink-secondary" title="Other stays in every share and total; it is only not drawn">Hide Other</span>} />
+      <Segmented ariaLabel="Stacking" stretch value={signedReading ? "overlaid" : stackMode} options={HISTORY_STACKS} disabled={unsplit || signedReading} onChange={(value) => remember("github-monitor.ownership.stackMode", value, setStackMode)} />
+      <Segmented ariaLabel="Values" stretch value={signedReading ? "total" : values} options={HISTORY_VALUES} disabled={unsplit || signedReading} onChange={(value) => remember("github-monitor.ownership.valueMode", value, setValues)} />
+    </>
+  );
   return (
+    <EntityColorScope refs={colorRefs}>
     <ChartCard title="Ownership over time" loading={loading || plotStale || waiting}
       subtitle={`Credited lines on the default branch. ${historyCaption(reading, period, rateWindow)} Co-authors who are different people each receive full credit, so stacked people can exceed surviving lines.`}
       titleAfter={
         <FilterPopover active={changed} width={356}>
-        <LabeledControl label="Reading">
-          <Segmented ariaLabel="Ownership reading" variant="bare" stretch value={reading} options={HISTORY_READINGS} onChange={chooseReading} />
-        </LabeledControl>
-        {usesWindow(reading) ? (
-          <LabeledControl label="Window">
-            <Slider ariaLabel="Trend window" min={RATE_WINDOW.min} max={RATE_WINDOW.max} value={rateWindow}
-              format={(n) => windowShort(n, period)}
-              onChange={(value) => remember("github-monitor.ownership.rateWindow", value, setRateWindow)} />
-          </LabeledControl>
-        ) : null}
-        <LabeledControl label="Period">
-          <Segmented ariaLabel="Aggregation period" variant="bare" stretch value={period} options={HISTORY_PERIODS} onChange={choosePeriod} />
-        </LabeledControl>
-        <Segmented ariaLabel="Chart shape" stretch value={shape} options={HISTORY_SHAPES} onChange={(value) => remember("github-monitor.ownership.shape", value, setShape)} />
+        {timelineControls}
         <LabeledControl label="Split by">
           <Segmented ariaLabel="Split ownership" variant="bare" stretch value={split} options={HISTORY_SPLITS} onChange={(value) => remember("github-monitor.ownership.split", value, setSplit)} />
         </LabeledControl>
-        <LabeledControl label="Y axis">
-          <Segmented ariaLabel="Y axis range" variant="bare" stretch value={yAxis} options={Y_AXES} onChange={(value) => remember("github-monitor.ownership.yAxis", value, setYAxis)} />
-        </LabeledControl>
+        {yAxisControl}
         <LabeledControl label="Repository names">
-          <Segmented ariaLabel="Repository names" variant="bare" stretch value={repoLabel} options={REPO_LABELS} disabled={split !== "repository"} onChange={(value) => remember("github-monitor.ownership.repoLabel", value, setRepoLabel)} />
+          <Segmented ariaLabel="Repository names" variant="bare" stretch value={repoLabel} options={REPO_LABELS} onChange={(value) => remember("github-monitor.ownership.repoLabel", value, setRepoLabel)} />
         </LabeledControl>
-        <LabeledControl label="Show">
-          <SeriesLimitSlider value={seriesLimit} disabled={singleSeries} onChange={(value) => remember("github-monitor.ownership.seriesLimit", value, setSeriesLimit)} />
-        </LabeledControl>
-        <ColorModeControl disabled={singleSeries} />
-        <Checkbox checked={hideOther} disabled={singleSeries || seriesLimit === "all"}
-          onChange={(value) => remember("github-monitor.ownership.hideOther", value, setHideOther)}
-          label={<span className="text-ink-secondary" title="Other stays in every share and total; it is only not drawn">Hide Other</span>} />
-        <Segmented ariaLabel="Stacking" stretch value={signedReading ? "overlaid" : stackMode} options={HISTORY_STACKS} disabled={singleSeries || signedReading} onChange={(value) => remember("github-monitor.ownership.stackMode", value, setStackMode)} />
-        <Segmented ariaLabel="Values" stretch value={signedReading ? "total" : values} options={HISTORY_VALUES} disabled={singleSeries || signedReading} onChange={(value) => remember("github-monitor.ownership.valueMode", value, setValues)} />
+        {seriesControls(singleSeries)}
         </FilterPopover>
       }
       table={series.length ? <DataTable rows={periodRows} rowKey={(row) => String(row.week)} maxHeight={420} initialSort={{ key: "day", dir: "asc" }} columns={[
@@ -376,6 +408,12 @@ export function OwnershipHistoryChart({ histories, selectedLogins, repositories,
         {partial > 0 && <span>History for {full(partial)} {partial === 1 ? "repository is" : "repositories are"} still being recorded, so the latest day may change.</span>}
       </div>}
     </ChartCard>
+    {waiting ? null : (
+      <OwnershipCards state={cards} zoomed={zoom != null} loading={loading || plotStale} avatars={avatars} onInspect={onInspect}
+        viewChanged={shape !== "area" || reading !== "cumulative" || period !== "day" || yAxis !== "full" || hideOther || seriesLimit !== "8"}
+        timelineControls={timelineControls} yAxisControl={yAxisControl} seriesControls={seriesControls} periodLabel={periodLabel} />
+    )}
+    </EntityColorScope>
   );
 }
 
