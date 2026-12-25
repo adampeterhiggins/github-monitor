@@ -733,7 +733,7 @@
       "file"
     ],
     "title": "Back up the app",
-    "description": "Save everything the app holds, except the GitHub token, to one file. Restoring one is done in the app, under Settings.",
+    "description": "Save everything the app holds, except the GitHub token, to one file, for restore to bring back here or on another Mac.",
     "readOnly": false,
     "input": {
       "type": "object",
@@ -741,6 +741,34 @@
         "file": {
           "type": "string",
           "description": "Where to save it: a full path that does not exist yet."
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "restore",
+    "command": "restore",
+    "positional": [
+      "file"
+    ],
+    "title": "Restore a backup",
+    "description": "Bring back a backup, here or on a new Mac, even before the app is set up. On its own it only says what the backup holds and what it would replace. With confirm it replaces all of the app's data, settings and preferences and restarts the app. A GitHub token already on this Mac is kept; without one, the app's window asks the user for it.",
+    "readOnly": false,
+    "destructive": true,
+    "input": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string",
+          "description": "The .ghmbackup file, as a full path."
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Go ahead: the user has agreed to replace what is on this Mac."
         }
       },
       "required": [

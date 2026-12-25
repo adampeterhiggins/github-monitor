@@ -11,7 +11,7 @@ interface AgentRequest {
 }
 
 /** What the app itself asks for on the way to an answer, and the tool whose arguments it passes on. */
-const INTERNAL: Record<string, string | null> = { prepare_screenshot: "screenshot", prepare_backup: null };
+const INTERNAL: Record<string, string | null> = { prepare_screenshot: "screenshot", prepare_backup: null, prepare_restore: "restore" };
 
 async function answer({ id, method, params }: AgentRequest): Promise<void> {
   try {
