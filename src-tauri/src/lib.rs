@@ -35,6 +35,8 @@ fn run(context: tauri::Context) {
             agent::bridge::agent_respond,
             agent::bridge::agent_info,
             agent::bridge::agent_install_command,
+            agent::bridge::agent_clients,
+            agent::bridge::agent_set_connected,
         ])
         // Before the page loads, so a staged restore is in place before the SQL
         // plugin opens the database.

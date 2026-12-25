@@ -124,8 +124,9 @@ and the app says so rather than rendering blank charts.
 
 Coding agents can read and drive the app from the command line or over
 [MCP](https://modelcontextprotocol.io). Both are the app's own binary, so there is
-nothing else to install. **Settings & sync → Agents** has a button for the command
-and the lines to copy for the MCP server, or from a terminal:
+nothing else to install. **Settings & sync → Agents** connects Claude Code and Codex
+with a button each (through their own `mcp add`, for every project), installs the
+command, and has the lines to copy for any other agent. Or from a terminal:
 
 ```bash
 "/Applications/GitHub Monitor.app/Contents/MacOS/github-monitor" install

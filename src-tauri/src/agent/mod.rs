@@ -15,6 +15,7 @@
 pub mod bridge;
 pub mod cli;
 mod client;
+mod connect;
 mod install;
 mod mcp;
 mod screenshot;
