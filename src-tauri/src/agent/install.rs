@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 pub const COMMAND: &str = "github-monitor";
 
 /// The real binary, with the symlink on the PATH followed back into the app.
-fn executable() -> Result<PathBuf, String> {
+pub fn executable() -> Result<PathBuf, String> {
     std::env::current_exe().and_then(|p| p.canonicalize()).map_err(|e| e.to_string())
 }
 
@@ -19,7 +19,7 @@ fn default_link() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/bin").join(COMMAND))
 }
 
-fn links_to(link: &Path, target: &Path) -> bool {
+pub fn links_to(link: &Path, target: &Path) -> bool {
     link.canonicalize().is_ok_and(|p| p == target)
 }
 
@@ -37,12 +37,17 @@ pub fn install(dir: Option<&str>) -> Result<PathBuf, String> {
     Ok(link)
 }
 
-fn link_to(target: &Path, link: &Path) -> Result<(), String> {
-    // macOS runs a quarantined app from a random read-only path that is gone
-    // after it quits.
+/// macOS runs a quarantined app from a random read-only path that is gone after
+/// it quits.
+pub fn refuse_translocated(target: &Path) -> Result<(), String> {
     if target.components().any(|c| c.as_os_str() == "AppTranslocation") {
         return Err("Move GitHub Monitor to Applications and open it from there first".into());
     }
+    Ok(())
+}
+
+fn link_to(target: &Path, link: &Path) -> Result<(), String> {
+    refuse_translocated(target)?;
     let failed = |e: std::io::Error| format!("Could not install {}: {e}", link.display());
     std::fs::create_dir_all(link.parent().ok_or("No folder to install into")?).map_err(failed)?;
     match std::fs::symlink_metadata(link) {
@@ -64,11 +69,20 @@ fn quoted(path: &Path) -> String {
     }
 }
 
+fn installed(target: &Path) -> Option<PathBuf> {
+    // The app opened from Finder has a bare PATH, so look where it installs too.
+    on_path(target).or_else(|| default_link().filter(|link| links_to(link, target)))
+}
+
+/// What an agent should run: the installed command, or else the app itself.
+pub fn command(target: &Path) -> PathBuf {
+    installed(target).unwrap_or_else(|| target.to_path_buf())
+}
+
 pub fn describe(listening: bool) -> Value {
     let target = executable().unwrap_or_default();
-    // The app opened from Finder has a bare PATH, so look where it installs too.
-    let installed = on_path(&target).or_else(|| default_link().filter(|link| links_to(link, &target)));
-    let command = installed.clone().unwrap_or_else(|| target.clone());
+    let installed = installed(&target);
+    let command = command(&target);
     let shell = quoted(&command);
     json!({
         "listening": listening,

@@ -1,5 +1,5 @@
 //! The app's side of the socket.
-use super::{screenshot, socket_path, sql, Request, Response};
+use super::{connect, screenshot, socket_path, sql, Request, Response};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -58,6 +58,31 @@ pub fn agent_info(state: tauri::State<'_, AgentState>) -> Value {
 pub fn agent_install_command(state: tauri::State<'_, AgentState>) -> Result<Value, String> {
     super::install::install(None)?;
     Ok(agent_info(state))
+}
+
+/// Off the main thread: it asks the login shell and the clients themselves.
+async fn with_clients(
+    work: impl FnOnce(&connect::Env) -> Result<(), String> + Send + 'static,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let env = connect::Env::load()?;
+        work(&env)?;
+        connect::clients(&env)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The coding agents that can be connected from here, and which are.
+#[tauri::command]
+pub async fn agent_clients() -> Result<Value, String> {
+    with_clients(|_| Ok(())).await
+}
+
+#[tauri::command]
+pub async fn agent_set_connected(client: String, connected: bool) -> Result<Value, String> {
+    let client = connect::Client::from_id(&client)?;
+    with_clients(move |env| connect::set(env, client, connected)).await
 }
 
 /// Listen for agents. Failing to is logged rather than fatal: the app is fully
@@ -213,6 +238,13 @@ mod tests {
         // Dropping the listener leaves the file, as a crash does.
         drop(live);
         assert!(path.exists());
+        // Other tests start processes, which hold a copy of it until they exec.
+        for _ in 0..200 {
+            if UnixStream::connect(&path).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         bind(&path).unwrap();
     }
 }
