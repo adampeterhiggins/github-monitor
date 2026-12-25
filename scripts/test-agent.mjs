@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
@@ -20,13 +20,38 @@ const require = createRequire(import.meta.url);
 const work = mkdtempSync(join(tmpdir(), "gm-agent-"));
 process.on("exit", () => rmSync(work, { recursive: true, force: true }));
 const stub = join(work, "stub.mjs");
-writeFileSync(stub, "export default { load: async () => ({}) }; export const fetch = () => { throw new Error('no network'); }; export const invoke = fetch;\n");
+writeFileSync(stub, `
+  const kept = new Map();
+  export class LazyStore {
+    get = async (k) => kept.get(k); set = async (k, v) => void kept.set(k, v); delete = async (k) => kept.delete(k); save = async () => {};
+  }
+  export default { load: async () => ({}) };
+  export const fetch = () => { throw new Error("no network"); };
+  export { fetch as invoke, fetch as relaunch, fetch as check, fetch as getVersion, fetch as Command };
+  export class Channel {}
+  export class Resource {}
+`);
+
+// What the stores read as they load.
+const stored = new Map();
+globalThis.localStorage = {
+  getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => void stored.set(k, String(v)), removeItem: (k) => void stored.delete(k),
+  key: (i) => [...stored.keys()][i] ?? null, get length() { return stored.size; },
+};
+globalThis.window = Object.assign(new EventTarget(), { localStorage, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
+const style = { setProperty() {}, removeProperty() {} };
+globalThis.document = { documentElement: { style, dataset: {}, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, removeAttribute() {} }, querySelector: () => null };
 
 const entry = join(work, "entry.ts");
 const src = (path) => JSON.stringify(join(process.cwd(), "src/lib", path));
 writeFileSync(entry, `
   export { PAGE_READERS } from ${src("agent/pages.ts")};
   export * from ${src("agent/select.ts")};
+  export { SETTINGS, changeSetting, parseSetting, readSettings } from ${src("agent/settings.ts")};
+  export { chartColours, maintenance, savedSelections, themes } from ${src("agent/manage.ts")};
+  export { useApp } from ${src("state/app.ts")};
+  export { useNav } from ${src("state/nav.ts")};
+  export { loadEntityColors } from ${src("state/entityColors.ts")};
   export { checkArguments } from ${src("agent/validate.ts")};
   export { buildScope } from ${src("scope.ts")};
   export { splitStatements } from ${src("db/index.ts")};
@@ -36,8 +61,9 @@ writeFileSync(entry, `
 `);
 const outfile = join(work, "agent.cjs");
 await build({
-  entryPoints: [entry], bundle: true, platform: "node", format: "cjs", outfile, logLevel: "error", nodePaths: [join(process.cwd(), "node_modules")],
-  alias: { "@tauri-apps/plugin-sql": stub, "@tauri-apps/plugin-http": stub, "@tauri-apps/api/core": stub },
+  entryPoints: [entry], bundle: true, platform: "node", mainFields: ["module", "main"], format: "cjs", outfile, logLevel: "error", nodePaths: [join(process.cwd(), "node_modules")],
+  alias: { "@tauri-apps/plugin-sql": stub, "@tauri-apps/plugin-http": stub, "@tauri-apps/api/core": stub, "@tauri-apps/api/app": stub,
+    "@tauri-apps/plugin-store": stub, "@tauri-apps/plugin-process": stub, "@tauri-apps/plugin-updater": stub, "@tauri-apps/plugin-shell": stub },
 });
 const lib = require(outfile);
 const tools = JSON.parse(readFileSync("src/lib/agent/tools.json", "utf8"));
@@ -47,6 +73,10 @@ for (const statement of lib.splitStatements(lib.SCHEMA_SQL)) sqlite.exec(stateme
 const db = {
   select: async (sql, values = []) =>
     sqlite.prepare(sql.replace(/\$(\d+)/g, "?$1")).all(...values).map((row) => ({ ...row })),
+  execute: async (sql, values = []) => {
+    const { changes, lastInsertRowid } = sqlite.prepare(sql.replace(/\$(\d+)/g, "?$1")).run(...values);
+    return { rowsAffected: Number(changes), lastInsertId: Number(lastInsertRowid) };
+  },
 };
 const insert = (table, rows) => {
   for (const row of rows) {
@@ -205,4 +235,154 @@ const saved = [{ kind: "repos", name: "Core", values: [1, 99] }, { kind: "contri
   assert.throws(() => check("read_page", { page: "pulse", limit: 0 }), /between 1 and 1000/);
   assert.throws(() => check("toString", {}), /Unknown request/);
   pass("arguments are held to the schema");
+}
+
+/* ── Settings ─────────────────────────────────────────────────────────────── */
+
+lib.useApp.setState({
+  db, booted: true, token: "t", login: "ada", orgs: ["acme", "Other"], repos, selectedRepoIds: [1, 2],
+});
+const get = (name) => lib.SETTINGS.find((s) => s.name === name).read();
+const change = (name, value, how) => lib.changeSetting({ name, value, how });
+
+{
+  /** Where the preferences that belong to a store or a filter can be changed. */
+  const elsewhere = {
+    theme: "appearance", "theme-id": "theme", themes: "themes", colorMode: "colour-mode", excludeForks: "exclude-forks", onlyPrCommits: "pr-only",
+    periodFilterValues: "period-filters-values", hiddenOrgs: "hidden-organisations", botPatterns: "bot-patterns", syncEndpoints: "sync-data",
+    syncRefreshArchived: "sync-archived", "ownership.engine": "ownership-engine", period: "set_filters", customRange: "set_filters", logins: "set_filters",
+    // What settings used to be stored as, read once to carry them over.
+    stacked: null, cumulative: null, "ownership.timeline": null, syncEndpointsKnown: null,
+    // Not preferences: the database, and a file format.
+    db: null, "db.before-restore": null, "contributor-mappings": null,
+  };
+  const names = new Set([...lib.SETTINGS.map((s) => s.name), ...tools.map((t) => t.name)]);
+  for (const target of Object.values(elsewhere)) assert.ok(target == null || names.has(target), target);
+
+  const used = new Set();
+  for (const file of globSync("src/**/*.{ts,tsx}")) {
+    if (file.startsWith("src/lib/agent/")) continue;
+    const text = readFileSync(file, "utf8");
+    for (const [, key] of text.matchAll(/["'`]github-monitor\.([\w.-]*\w)(?=[:"'`]|\.?\$\{|\.["'`])/g)) if (!["by", "reading", "rateWindow"].includes(key) || !text.includes(`github-monitor.${key}.\${`)) used.add(key);
+    for (const [, id] of text.matchAll(/useBy\("([\w-]+)"/g)) used.add(`by.${id}`);
+    for (const [, id] of text.matchAll(/useReading\("([\w-]+)"/g)) used.add(`reading.${id}`).add(`rateWindow.${id}`);
+  }
+  assert.ok(used.size > 60, `only found ${used.size}`);
+
+  // Writing each one says which key it is kept under.
+  const reachable = new Set();
+  for (const setting of lib.SETTINGS) {
+    const before = new Set(stored.keys());
+    if (!["organisations", "paused-organisations", "theme"].includes(setting.name)) {
+      await setting.write(setting.read());
+      for (const key of stored.keys()) if (!before.has(key)) reachable.add(key.slice("github-monitor.".length));
+    }
+  }
+  const missed = [...used].filter((key) => !reachable.has(key) && !(key in elsewhere));
+  assert.deepEqual(missed, [], "stored preferences that agents cannot reach: add them to src/lib/agent/settings.ts");
+  const dead = [...reachable].filter((key) => !used.has(key) && !(key in elsewhere));
+  assert.deepEqual(dead, [], "settings nothing in the app reads");
+  pass(`every stored preference can be read and changed (${lib.SETTINGS.length} settings)`);
+}
+{
+  stored.clear();
+  for (const setting of lib.SETTINGS) {
+    assert.equal(lib.SETTINGS.filter((s) => s.name === setting.name).length, 1, setting.name);
+    assert.ok(setting.about.endsWith("."), setting.name);
+    if (setting.type === "choice" && setting.name !== "theme") {
+      for (const option of setting.options()) {
+        await change(setting.name, option);
+        assert.equal(setting.read(), option, setting.name);
+      }
+    }
+    if (setting.type === "switch") for (const v of [true, false]) assert.equal((await change(setting.name, String(v))).value, v, setting.name);
+    if (setting.type === "number") {
+      for (const v of [setting.min, setting.max]) assert.equal((await change(setting.name, String(v))).value, v);
+      await assert.rejects(change(setting.name, setting.max + 1), /whole number/);
+      await assert.rejects(change(setting.name, " "), /whole number/);
+    }
+    if (setting.name !== "organisations") assert.deepEqual((await change(setting.name, undefined, "reset")).value, setting.initial, setting.name);
+  }
+  pass("every setting takes each of its values and goes back to its default");
+}
+{
+  const stamp = lib.useNav.getState().viewStamp;
+  assert.deepEqual(await change("contributors.shape", "LINE"), { name: "contributors.shape", was: "bar", value: "line" });
+  assert.equal(lib.useNav.getState().viewStamp, stamp + 1, "the page is built again to pick it up");
+  await change("contributors.card-split", "split");
+  assert.equal(stored.get("github-monitor.cardSplit"), "repository");
+  assert.deepEqual((await change("bot-patterns", "a*, b", "add")).value, ["a*", "b"]);
+  assert.deepEqual((await change("bot-patterns", ["*[x]"], "add")).value, ["a*", "b", "*[x]"]);
+  assert.deepEqual((await change("bot-patterns", "A*", "remove")).value, ["b", "*[x]"]);
+  assert.deepEqual((await change("bot-patterns", '["c"]')).value, ["c"]);
+  assert.deepEqual((await change("bot-patterns", "[bot]")).value, ["[bot]"]);
+  await assert.rejects(change("bot-patterns", "zz", "remove"), /does not have zz/);
+  assert.deepEqual((await change("paused-organisations", "ACME", "add")).value, ["acme"]);
+  assert.deepEqual((await change("paused-organisations", "other")).value, ["Other"]);
+  await assert.rejects(change("paused-organisations", "nobody"), /Use acme, Other/);
+  await assert.rejects(change("organisations", ""), /At least one/);
+  await assert.rejects(change("organisations", undefined, "reset"), /no default/);
+  assert.deepEqual((await change("organisations", "other", "remove")).value, ["acme"]);
+  lib.useApp.setState({ orgs: ["acme", "Other"], repos, selectedRepoIds: [1, 2] });
+  await assert.rejects(change("sync-data", ""), /at least one/);
+  assert.deepEqual((await change("sync-data", "traffic", "remove")).value.includes("traffic"), false);
+  await assert.rejects(change("theme", "nope"), /Use default/);
+  await assert.rejects(change("shape", "bar"), /Did you mean contributors.shape/);
+  await assert.rejects(change("pr-only"), /needs a value/);
+  await assert.rejects(change("pr-only", true, "add"), /one value/);
+  assert.ok(!JSON.stringify(lib.readSettings({})).includes('"value":"t"'), "never the token");
+  assert.deepEqual(Object.keys(lib.readSettings({ search: "archived" }).settings), ["Sync"]);
+  pass("lists, mistakes and undo");
+}
+{
+  const { selections } = await lib.savedSelections({ action: "save", kind: "repos", name: "APIs", members: ["api"] });
+  assert.deepEqual(selections, [{ kind: "repos", name: "APIs", size: 2, members: ["acme/api", "other/api"] }]);
+  await lib.savedSelections({ action: "save", kind: "people", name: "Me", members: ["me"] });
+  await assert.rejects(lib.savedSelections({ action: "save", kind: "people", name: "All", members: ["all"] }), /Everyone/);
+  await lib.savedSelections({ action: "rename", kind: "repos", name: "apis", new_name: "Core" });
+  assert.deepEqual((await lib.savedSelections({ action: "delete", kind: "people", name: "Me" })).selections.map((s) => s.name), ["Core"]);
+  await assert.rejects(lib.savedSelections({ action: "delete", kind: "people", name: "Me" }), /No saved selection/);
+  pass("saved selections");
+}
+{
+  await lib.loadEntityColors(db);
+  const { palette } = await lib.chartColours({ action: "list" });
+  const added = await lib.chartColours({ action: "add", colour: "Brand", light: "#123456", position: 1 });
+  assert.equal(added.palette.length, palette.length + 1);
+  assert.deepEqual([added.palette[0].name, added.palette[0].light], ["Brand", "#123456"]);
+  assert.match(added.palette[0].dark, /^#[0-9a-f]{6}$/);
+  const given = await lib.chartColours({ action: "give", colour: "brand", repo: "acme/api" });
+  assert.deepEqual(given.chosen, [{ kind: "repo", name: "acme/api", colour: "Brand" }]);
+  assert.equal((await lib.chartColours({ action: "give", colour: "brand", person: "ADA" })).chosen.length, 2);
+  assert.equal((await lib.chartColours({ action: "take-back", repo: "acme/api" })).chosen.length, 1);
+  assert.equal((await lib.chartColours({ action: "edit", colour: "Brand", new_name: "Ours", dark: "#fff" })).palette[0].dark, "#ffffff");
+  await assert.rejects(lib.chartColours({ action: "edit", colour: "Ours", light: "blue" }), /not a hex colour/);
+  await assert.rejects(lib.chartColours({ action: "add", new_name: palette[0].name }), /already has/);
+  const back = await lib.chartColours({ action: "restore-palette" });
+  assert.deepEqual([back.palette, back.chosen], [palette, []]);
+  pass("chart colours");
+}
+{
+  const json = JSON.stringify({ name: "Night Test", type: "dark", colors: { "editor.background": "#101010", "editor.foreground": "#eeeeee", "button.background": "#3366ff" } });
+  const { added: [id] } = await lib.themes({ action: "import", json });
+  await change("theme", id);
+  assert.equal(get("theme"), id);
+  assert.deepEqual((await lib.themes({ action: "import", json: (await lib.themes({ action: "export", id })).json })).added, [id], "an export imports as itself");
+  assert.equal((await lib.themes({ action: "remove", id })).inUse, "default");
+  await assert.rejects(lib.themes({ action: "import", json: "{" }), /not JSON/);
+  pass("themes");
+}
+{
+  await assert.rejects(lib.maintenance({ action: "clear-cache" }), /Pass confirm/);
+  assert.equal((await db.select("SELECT count(*) n FROM contributor_weeks"))[0].n, 5, "nothing went without confirm");
+  lib.useApp.setState({ syncing: true });
+  await assert.rejects(lib.maintenance({ action: "clear-cache", confirm: true }), /while a sync/);
+  await assert.rejects(change("organisations", "x", "add"), /while a sync/);
+  lib.useApp.setState({ syncing: false });
+  assert.deepEqual((await lib.maintenance({ action: "sync-problems" })).problems, []);
+  assert.equal((await lib.maintenance({ action: "retry-sync-problems" })).started, false);
+  await lib.maintenance({ action: "clear-cache", confirm: true });
+  assert.equal((await db.select("SELECT count(*) n FROM contributor_weeks"))[0].n, 0);
+  assert.equal((await lib.savedSelections({ action: "list" })).selections.length, 1, "what the user made is kept");
+  pass("maintenance");
 }

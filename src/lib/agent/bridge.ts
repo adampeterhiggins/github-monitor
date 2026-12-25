@@ -10,12 +10,13 @@ interface AgentRequest {
   params: unknown;
 }
 
-/** Asked by the app itself on the way to a screenshot, with the arguments of `screenshot`. */
-const PREPARE = "prepare_screenshot";
+/** What the app itself asks for on the way to an answer, and the tool whose arguments it passes on. */
+const INTERNAL: Record<string, string | null> = { prepare_screenshot: "screenshot", prepare_backup: null };
 
 async function answer({ id, method, params }: AgentRequest): Promise<void> {
   try {
-    const args = checkArguments(method === PREPARE ? "screenshot" : method, params);
+    const schema = method in INTERNAL ? INTERNAL[method] : method;
+    const args = schema ? checkArguments(schema, params) : {};
     const result = await HANDLERS[method](args);
     await respond(id, { result: result ?? null });
   } catch (err) {

@@ -1,7 +1,8 @@
 import tools from "./tools.json";
 
 interface Property {
-  type: string;
+  /** Several for a value whose type depends on another argument. */
+  type: string | string[];
   enum?: string[];
   minimum?: number;
   maximum?: number;
@@ -25,10 +26,11 @@ export function checkArguments(name: string, params: unknown): Record<string, un
     }
     const property = properties[key];
     const ok =
-      property.type === "integer" ? Number.isInteger(value)
+      Array.isArray(property.type) ? ["string", "number", "boolean"].includes(typeof value) || (Array.isArray(value) && value.every((v) => typeof v === "string"))
+      : property.type === "integer" ? Number.isInteger(value)
       : property.type === "array" ? Array.isArray(value) && value.every((v) => typeof v === "string")
       : typeof value === property.type;
-    if (!ok) throw new Error(`${key} should be ${property.type === "array" ? "a list of strings" : `of type ${property.type}`}`);
+    if (!ok) throw new Error(`${key} should be ${property.type === "array" ? "a list of strings" : `of type ${String(property.type)}`}`);
     if (property.enum && !property.enum.includes(value as string)) {
       throw new Error(`${key} cannot be "${String(value)}". Use one of ${property.enum.join(", ")}.`);
     }

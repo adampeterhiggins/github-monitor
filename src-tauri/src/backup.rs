@@ -104,6 +104,31 @@ pub async fn save_backup(app: tauri::AppHandle, default_name: String) -> Result<
     .map_err(|e| e.to_string())?
 }
 
+/// Where an agent may save a backup: a new file in a folder that exists.
+pub fn check_destination(file: &Path) -> Result<PathBuf, String> {
+    if !file.is_absolute() || file.file_name().is_none() {
+        return Err("Give the backup a full path, such as /Users/you/Desktop/today.ghmbackup".into());
+    }
+    let named = file.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION));
+    let file = if named { file.to_path_buf() } else { with_suffix(file, &format!(".{EXTENSION}")) };
+    if file.exists() {
+        return Err(format!("{} already exists. Choose another name.", file.display()));
+    }
+    if !file.parent().is_some_and(Path::is_dir) {
+        return Err(format!("There is no folder for {}", file.display()));
+    }
+    Ok(file)
+}
+
+/// Move the staged export to `file`, which `check_destination` has passed.
+pub fn save_staged_to(app: &tauri::AppHandle, file: &Path) -> Result<(), String> {
+    let staged = config_dir(app)?.join(EXPORT_STAGING);
+    let saved = ensure_closed(&staged)
+        .and_then(|()| std::fs::copy(&staged, file).map_err(|e| format!("Could not save {}: {e}", file.display())));
+    remove_database(&staged)?;
+    saved.map(|_| ())
+}
+
 /// Ask for a backup and copy it to the import staging file, where the page can
 /// open it as `sqlite:backup-import.db`. Resolves to the chosen file's name, or
 /// `None` when the dialog is cancelled.

@@ -94,6 +94,8 @@ interface NavState {
    * fixed default.
    */
   lastContentPage: ContentPageId;
+  /** Counts the times a view had to be built again: see `refreshViews`. */
+  viewStamp: number;
   navigate: (page: ContentPageId) => void;
   openSettings: (sub?: SettingsSubId) => void;
 }
@@ -103,6 +105,15 @@ export const useNav = create<NavState>((set, get) => ({
   page: "contributors",
   settingsSub: "repositories",
   lastContentPage: "contributors",
+  viewStamp: 0,
   navigate: (page) => set({ page, lastContentPage: page }),
   openSettings: (sub) => set({ page: "settings", settingsSub: sub ?? get().settingsSub }),
 }));
+
+/**
+ * Build the page showing again, after something other than its own controls
+ * changed a preference it only reads when it is mounted.
+ */
+export function refreshViews(): void {
+  useNav.setState((s) => ({ viewStamp: s.viewStamp + 1 }));
+}

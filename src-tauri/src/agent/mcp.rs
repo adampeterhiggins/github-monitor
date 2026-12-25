@@ -81,9 +81,9 @@ fn listing(tool: &Tool) -> Value {
         "annotations": {
             "title": tool.title,
             "readOnlyHint": tool.read_only,
-            "destructiveHint": false,
-            // Only a sync leaves this machine.
-            "openWorldHint": tool.name == "sync",
+            "destructiveHint": tool.destructive,
+            // The rest never leave this machine.
+            "openWorldHint": matches!(tool.name.as_str(), "sync" | "change_setting" | "contributor_mappings" | "themes" | "maintenance"),
         },
     })
 }
