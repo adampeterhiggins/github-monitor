@@ -1,17 +1,23 @@
 import { useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useApp, useSyncableRepoIds, useSyncOrgs } from "../lib/state/app";
-import { commitLogBackfillRepoIds, pulseBackfillRepoIds } from "../lib/db/queries";
+import { commitLogBackfillRepoIds, historyBackfillRepoIds } from "../lib/db/queries";
 import { beginSync, cancelSync, finishSync, runSync, type BackfillKind } from "../lib/ingest/sync";
 import { Button, Callout, full } from "./ui";
 
-const BOTH: readonly BackfillKind[] = ["commits", "pulse"];
+const KINDS: readonly BackfillKind[] = ["commits", "pulse", "actions"];
+
+const BUTTONS: Record<BackfillKind, string> = {
+  commits: "Backfill daily commits",
+  pulse: "Backfill pull requests & issues",
+  actions: "Backfill Actions runs",
+};
 
 /**
  * Offers to fill in history that is missing from the cache, without repeating
  * unrelated endpoints. `kinds` is what the page around it reads.
  */
-export function BackfillNotice({ repoIds: shown, kinds = BOTH }: { repoIds: readonly number[]; kinds?: readonly BackfillKind[] }) {
+export function BackfillNotice({ repoIds: shown, kinds = KINDS }: { repoIds: readonly number[]; kinds?: readonly BackfillKind[] }) {
   const db = useApp((s) => s.db);
   const token = useApp((s) => s.token);
   const orgs = useSyncOrgs();
@@ -33,14 +39,16 @@ export function BackfillNotice({ repoIds: shown, kinds = BOTH }: { repoIds: read
     placeholderData: keepPreviousData,
     queryFn: async () => ({
       commits: kinds.includes("commits") ? await commitLogBackfillRepoIds(db!, repoIds) : [],
-      pulse: kinds.includes("pulse") ? await pulseBackfillRepoIds(db!, repoIds) : [],
+      pulse: kinds.includes("pulse") ? await historyBackfillRepoIds(db!, "pulse", repoIds) : [],
+      actions: kinds.includes("actions") ? await historyBackfillRepoIds(db!, "actions", repoIds) : [],
     }),
   });
 
-  const { commits, pulse } = needed.data ?? { commits: [], pulse: [] };
-  const ids = [...new Set([...commits, ...pulse])];
+  const missing: Record<BackfillKind, number[]> = needed.data ?? { commits: [], pulse: [], actions: [] };
+  const { commits, pulse, actions } = missing;
+  const ids = [...new Set([...commits, ...pulse, ...actions])];
   if (ids.length === 0) return null;
-  const behind = BOTH.filter((kind) => (kind === "commits" ? commits : pulse).length > 0);
+  const behind = KINDS.filter((kind) => missing[kind].length > 0);
 
   const run = async () => {
     if (!db || !token || !orgs.length || syncing) return;
@@ -88,6 +96,12 @@ export function BackfillNotice({ repoIds: shown, kinds = BOTH }: { repoIds: read
             earlier periods are too low.
           </p>
         ) : null}
+        {actions.length > 0 ? (
+          <p>
+            Actions runs are missing for {repositories(actions.length)}, so run counts and minutes are
+            too low.
+          </p>
+        ) : null}
         {commits.length > 0 ? (
           <p>
             Daily commits for {repositories(commits.length)} are missing or need refreshing to include
@@ -105,7 +119,7 @@ export function BackfillNotice({ repoIds: shown, kinds = BOTH }: { repoIds: read
             title="Read the whole history for just these repositories. Nothing else is synced, and one that is interrupted can be continued."
             onClick={() => void run()}
           >
-            {behind.length > 1 ? "Backfill history" : pulse.length > 0 ? "Backfill pull requests & issues" : "Backfill daily commits"}
+            {behind.length > 1 ? "Backfill history" : BUTTONS[behind[0]]}
           </Button>
           {syncing && started ? (
             <Button variant="ghost" onClick={cancelSync}>

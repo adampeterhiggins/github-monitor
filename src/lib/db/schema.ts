@@ -492,16 +492,16 @@ CREATE TABLE IF NOT EXISTS issues (
 CREATE INDEX IF NOT EXISTS idx_issue_created ON issues (created_at);
 CREATE INDEX IF NOT EXISTS idx_issue_closed ON issues (closed_at);
 
--- How much of a repository's pull requests and issues is stored, one row per kind.
--- No row, or complete = 0, means older ones are missing. synced_at is the time up
--- to which every stored row is current, and cursor is where an unfinished walk
--- continues.
-CREATE TABLE IF NOT EXISTS pulse_history (
+-- How much of a repository's pull requests, issues and Actions runs is stored, one
+-- row per kind. No row, or complete = 0, means older ones are missing. synced_at is
+-- the time up to which every stored row is current, and place is where an
+-- unfinished walk continues: a cursor, or a creation time for runs.
+CREATE TABLE IF NOT EXISTS history_state (
   repo_id   INTEGER NOT NULL,
-  kind      TEXT    NOT NULL,                 -- pull_requests | issues
+  kind      TEXT    NOT NULL,                 -- pull_requests | issues | workflow_runs
   complete  INTEGER NOT NULL DEFAULT 0,
   synced_at TEXT    NOT NULL,
-  cursor    TEXT,
+  place     TEXT,
   PRIMARY KEY (repo_id, kind)
 );
 `;

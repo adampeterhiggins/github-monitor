@@ -535,33 +535,22 @@ T(
   sync.shouldFetchIncrementally("contributors", undefined, quietRepo),
 );
 T(
-  "incremental cutoff starts ten minutes before the endpoint checkpoint",
-  sync.incrementalSince("2026-08-11T12:00:00Z", 365) === "2026-08-11T11:50:00.000Z",
-);
-T(
-  "first-sync cutoff falls back to the configured history window",
-  sync.incrementalSince(null, 2, Date.parse("2026-08-11T12:00:00Z")) ===
-    "2026-08-09T12:00:00.000Z",
-);
-T(
   "commit history keeps the ten-minute overlap on an incremental refresh",
   sync.commitHistorySince({
     mode: "incremental",
     checkpoint: "2026-08-11T12:00:00Z",
-    historyDays: 365,
   }) === "2026-08-11T11:50:00.000Z",
 );
 T(
-  "commit history is not cut off at the PR window on a first sync",
-  sync.commitHistorySince({ mode: "incremental", checkpoint: null, historyDays: 365 }) === null,
+  "commit history is not cut off on a first sync",
+  sync.commitHistorySince({ mode: "incremental", checkpoint: null }) === null,
 );
 T(
   "a full re-sync and a backfill walk the whole default branch",
-  sync.commitHistorySince({ mode: "full", checkpoint: "2026-08-11T12:00:00Z", historyDays: 365 }) === null &&
+  sync.commitHistorySince({ mode: "full", checkpoint: "2026-08-11T12:00:00Z" }) === null &&
     sync.commitHistorySince({
       mode: "incremental",
       checkpoint: "2026-08-11T12:00:00Z",
-      historyDays: 365,
       backfill: true,
     }) === null,
 );
@@ -2581,7 +2570,7 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
   delete globalThis.__ghFetch;
 }
 
-/* ── Complete pull request and issue history ───────────────────────────────── */
+/* ── Complete history ───────────────────────────────── */
 
 /*
  * Whole syncs against a fake GitHub that pages the way the real one does: a
@@ -2612,24 +2601,48 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
       },
     };
     await dbIndex.migrate(adapter);
-    const list = Object.entries(repos).map(([name, repo], i) => ({ id: i + 1, name, prs: [], issues: [], ...repo }));
+    const list = Object.entries(repos).map(([name, repo], i) => ({ id: i + 1, name, prs: [], issues: [], runs: [], ...repo }));
     for (const repo of list) {
       raw.prepare("INSERT INTO repos (id, owner, name, full_name, archived) VALUES (?, 'o', ?, ?, ?)")
         .run(repo.id, repo.name, `o/${repo.name}`, Number(repo.archived ?? false));
     }
     if (previous) {
       // As the last version left it: finished, whatever it had missed.
-      raw.exec("DROP TABLE pulse_history");
+      raw.exec("DROP TABLE history_state");
       raw.exec("UPDATE meta SET value = '11' WHERE key = 'schema_version'");
       for (const repo of list) {
-        raw.prepare("INSERT INTO sync_state (repo_id, endpoint, status, last_ok_at, last_attempt_at) VALUES (?, 'pulse', 'ok', ?, ?)")
-          .run(repo.id, previous, previous);
+        for (const endpoint of ["pulse", "actions"]) {
+          raw.prepare("INSERT INTO sync_state (repo_id, endpoint, status, last_ok_at, last_attempt_at) VALUES (?, ?, 'ok', ?, ?)")
+            .run(repo.id, endpoint, previous, previous);
+        }
       }
       await dbIndex.migrate(adapter);
     }
 
     const self = { raw, db: adapter, list, requests: [], onRequest: null };
     const reply = (body) => new Response(JSON.stringify(body), { status: 200 });
+    /** Actions runs as GitHub lists them: by offset, and refusing to go past 1,000 filtered or 40,000 in all. */
+    const runsReply = async (url) => {
+      const [, name, id] = url.pathname.match(/repos\/o\/([^/]+)\/actions\/runs(?:\/(\d+))?$/);
+      const repo = list.find((r) => r.name === name);
+      const page = Number(url.searchParams.get("page"));
+      const created = url.searchParams.get("created");
+      const request = { repo: name, connection: "runs", id: id ? Number(id) : null, page, created };
+      self.requests.push(request);
+      const answer = await self.onRequest?.(request);
+      if (answer) return answer;
+      if (id) {
+        const run = repo.runs.find((r) => r.id === Number(id));
+        return run ? reply(run) : new Response("{}", { status: 404 });
+      }
+      const [from, to] = !created ? ["*", "*"] : created.startsWith(">=") ? [created.slice(2), "*"] : created.split("..");
+      const at = (value) => (value === "*" ? null : Date.parse(value));
+      const matches = repo.runs
+        .filter((r) => (at(from) == null || Date.parse(r.created_at) >= at(from)) && (at(to) == null || Date.parse(r.created_at) <= at(to)))
+        .sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : b.id - a.id));
+      if (page > (created ? 10 : 400)) return created ? reply({ total_count: 0, workflow_runs: [] }) : new Response("{}", { status: 422 });
+      return reply({ total_count: Math.min(matches.length, created ? 2_500 : 40_000), workflow_runs: matches.slice((page - 1) * 100, page * 100) });
+    };
     self.sync = (options = {}) => {
       self.requests = [];
       globalThis.__ghFetch = async (url, init) => {
@@ -2639,6 +2652,7 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
             pushed_at: daysAgo(900), updated_at: daysAgo(900), created_at: daysAgo(3000), archived: repo.archived === true,
           })));
         }
+        if (String(url).includes("/actions/runs")) return runsReply(new URL(String(url)));
         const { query, variables } = JSON.parse(init.body);
         const connection = query.includes("pullRequests") ? "pullRequests" : "issues";
         const request = { repo: variables.name, connection, cursor: variables.cursor, order: variables.orderBy.field, first: variables.first };
@@ -2659,9 +2673,9 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
     };
     self.count = (table, id = 1) => raw.prepare(`SELECT count(*) n FROM ${table} WHERE repo_id = ?`).get(id).n;
     self.state = (id = 1) => raw.prepare("SELECT * FROM sync_state WHERE repo_id = ? AND endpoint = 'pulse'").get(id);
-    self.kind = (kind, id = 1) => raw.prepare("SELECT * FROM pulse_history WHERE repo_id = ? AND kind = ?").get(id, kind);
+    self.kind = (kind, id = 1) => raw.prepare("SELECT * FROM history_state WHERE repo_id = ? AND kind = ?").get(id, kind);
     self.title = (number) => raw.prepare("SELECT title FROM pull_requests WHERE repo_id = 1 AND number = ?").get(number)?.title;
-    self.incomplete = () => q.pulseBackfillRepoIds(adapter, list.map((r) => r.id));
+    self.incomplete = (endpoint = "pulse") => q.historyBackfillRepoIds(adapter, endpoint, list.map((r) => r.id));
     return self;
   }
 
@@ -2701,7 +2715,7 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
     const w = await world({ live: old, archived: { ...old, archived: true } }, { previous: last });
     T("an existing database marked ok is recognised as incomplete", (await w.incomplete()).join() === "1,2");
     T("the upgrade lists it with the unfinished data and keeps its checkpoint",
-      (await q.syncProblems(w.db)).length === 2 && w.state().status === "pending" && w.state().last_ok_at === last);
+      (await q.syncProblems(w.db)).filter((p) => p.endpoint === "pulse").length === 2 && w.state().status === "pending" && w.state().last_ok_at === last);
     T("the upgrade makes it resumable", (await q.outstandingWork(w.db, [1, 2], ["pulse"])).pending === 2);
     await w.sync();
     T("an ordinary sync fills both in, archived or not",
@@ -2731,7 +2745,7 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
     T("a kind that did finish stays finished", w.kind("issues").complete === 1);
 
     // An hour passes. One record already read changes, one not yet read does, and one is new.
-    w.raw.exec(`UPDATE pulse_history SET synced_at = '${new Date(Date.now() - 3_600_000).toISOString()}'`);
+    w.raw.exec(`UPDATE history_state SET synced_at = '${new Date(Date.now() - 3_600_000).toISOString()}'`);
     const { prs } = w.list[0];
     for (const number of [940, 10]) Object.assign(prs.find((pr) => pr.number === number), { title: "after", updatedAt: daysAgo(0.02) });
     prs.push({ ...prs[0], number: 951, title: "after", createdAt: daysAgo(0.02), updatedAt: daysAgo(0.02) });
@@ -2776,7 +2790,7 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
     fail((r) => r.order === "CREATED_AT", stuck);
     await w.sync();
     T("a listing that stops part way is not complete", w.state().status === "error" && (await w.incomplete()).join() === "1");
-    const saved = w.kind("pull_requests").cursor;
+    const saved = w.kind("pull_requests").place;
     fail((r) => r.cursor === saved && r.order === "CREATED_AT" && !w.refused && (w.refused = true),
       { data: { repository: null }, errors: [{ type: "INVALID_CURSOR_ARGUMENTS", message: "not a valid cursor" }] });
     await w.sync();
@@ -2796,6 +2810,75 @@ sqlite.exec(`INSERT INTO dependabot_alerts (repo_id,number,severity,ecosystem,pa
       (cursor != null && first > 20 ? { data: null, errors: [{ message: "Something went wrong while executing your query. This may be the result of a timeout" }] } : null);
     await w.sync();
     T("a page too slow for GitHub is read in smaller pieces", w.count("pull_requests") === 450 && w.state().status === "ok", w.state().error);
+  }
+
+  /** `count` finished runs, seven to a second at times, the newest `newest` days old. */
+  const runsOf = (count, { newest = 1, step = 0.01 } = {}) =>
+    Array.from({ length: count }, (_, i) => {
+      const at = daysAgo(newest + Math.floor(i / 7) * step);
+      return { id: count - i, workflow_id: 1, name: "CI", event: "push", status: "completed", conclusion: "success", created_at: at, run_started_at: at, updated_at: at };
+    });
+  const actions = { endpoints: ["actions"] };
+
+  {
+    const w = await world({ a: { runs: runsOf(3_456, { step: 1 }) }, b: { runs: runsOf(1_000) }, empty: {} });
+    await w.sync(actions);
+    T("a first sync reads every Actions run, past 1,000 and older than a year", w.count("workflow_runs", 1) === 3_456, w.count("workflow_runs", 1));
+    T("a list that fills its last page exactly is read to the end", w.count("workflow_runs", 2) === 1_000);
+    T("finished Actions histories are complete, a repository without runs included",
+      (await q.completeHistoryRepoIds(w.db, "actions", [1, 2, 3])).length === 3);
+
+    // More runs than one window holds, one still going, and one that finishes after the next sync has read it.
+    const { runs } = w.list[0];
+    w.raw.exec(`UPDATE history_state SET synced_at = '${new Date(Date.now() - 3_600_000).toISOString()}'`);
+    for (let i = 1; i <= 1_250; i++) runs.push({ ...runs[0], id: 10_000 + i, created_at: daysAgo(0.03 - Math.floor(i / 7) * 0.0001) });
+    const going = runs.at(-1);
+    Object.assign(going, { status: "in_progress", conclusion: null });
+    await w.sync({ ...actions, repoIds: [1] });
+    T("an incremental sync has no cap on runs", w.count("workflow_runs", 1) === 4_706, w.count("workflow_runs", 1));
+    T("an incremental sync asks only for new runs", w.requests.length === 13 && w.requests.every((r) => r.created != null), `${w.requests.length} requests`);
+    Object.assign(going, { status: "completed", conclusion: "failure" });
+    w.raw.exec(`UPDATE workflow_runs SET created_at = '${daysAgo(2)}' WHERE run_id = ${going.id}`);
+    going.created_at = daysAgo(2);
+    runs.splice(runs.findIndex((r) => r.id === 10_001), runs.length);
+    runs.push(going);
+    await w.sync({ ...actions, repoIds: [1] });
+    T("a run that was still going is fetched again once it finishes",
+      w.raw.prepare("SELECT conclusion FROM workflow_runs WHERE run_id = ?").get(going.id).conclusion === "failure" && w.requests.length === 2,
+      JSON.stringify(w.requests));
+    T("runs GitHub has dropped are kept", w.count("workflow_runs", 1) === 4_706);
+  }
+
+  {
+    const w = await world({ live: { runs: runsOf(700, { newest: 400 }) }, archived: { runs: runsOf(700, { newest: 400 }), archived: true } },
+      { previous: new Date().toISOString() });
+    T("Actions marked ok by an older version are recognised as incomplete", (await w.incomplete("actions")).join() === "1,2");
+    await w.sync({ backfill: ["actions"] });
+    T("a backfill fills Actions in, archived or not",
+      w.count("workflow_runs", 1) === 700 && w.count("workflow_runs", 2) === 700 && (await w.incomplete("actions")).length === 0);
+    T("a backfill of one kind leaves the others as they were", (await w.incomplete()).length === 2);
+    await w.sync({ backfill: ["actions"] });
+    T("a finished Actions backfill has nothing left to do", w.requests.length === 0);
+  }
+
+  {
+    const w = await world({ a: { runs: runsOf(3_000) } });
+    const controller = new AbortController();
+    w.onRequest = ({ created }) => {
+      if (created) controller.abort();
+      return controller.signal.aborted ? Promise.reject(new DOMException("Aborted", "AbortError")) : null;
+    };
+    await w.sync({ ...actions, signal: controller.signal });
+    T("a cancelled Actions walk keeps its runs and is not complete",
+      w.count("workflow_runs") === 1_000 && (await w.incomplete("actions")).join() === "1" &&
+        (await q.syncProblems(w.db)).some((p) => p.endpoint === "actions" && p.status === "pending"));
+    w.onRequest = null;
+    await w.sync({ ...actions, mode: "full" });
+    T("retrying continues it rather than starting over", w.count("workflow_runs") === 3_000 && w.requests.every((r) => r.created != null));
+    w.onRequest = () => new Response("{}", { status: 403 });
+    await w.sync(actions);
+    T("Actions the token cannot read are an error, not an empty list",
+      (await q.syncProblems(w.db)).some((p) => p.endpoint === "actions" && p.status === "error"));
   }
   delete globalThis.__ghFetch;
 }

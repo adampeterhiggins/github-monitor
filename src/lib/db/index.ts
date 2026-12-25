@@ -25,8 +25,8 @@ export async function getDb(): Promise<Database> {
   return dbPromise;
 }
 
-/** Why a repository's pulse is pending, in the lists of unfinished work. */
-export const PULSE_HISTORY_UNFINISHED = "Older pull requests and issues not read yet; sync to continue";
+/** Why such a history is pending, in the lists of unfinished work. */
+export const HISTORY_UNFINISHED = "Older history not read yet; sync to continue";
 
 type Executor = Pick<Database, "execute" | "select">;
 
@@ -92,14 +92,15 @@ const MIGRATIONS: ReadonlyArray<{ version: number; run: (db: Executor) => Promis
     },
   },
   {
-    // Pull requests and issues used to stop at a year or 2,000 records and still
-    // be recorded as finished. Nothing stored says which repositories that cut
-    // short, so all of them are unfinished until pulse_history says otherwise.
+    // Pull requests, issues and Actions runs used to stop at a year, or at 2,000
+    // or 300 records, and still be recorded as finished. Nothing stored says which
+    // repositories that cut short, so all of them are unfinished until
+    // history_state says otherwise.
     version: 12,
     run: async (db) => {
       await db.execute(
-        "UPDATE sync_state SET status = 'pending', error = $1 WHERE endpoint = 'pulse' AND status IN ('ok', 'empty')",
-        [PULSE_HISTORY_UNFINISHED]);
+        "UPDATE sync_state SET status = 'pending', error = $1 WHERE endpoint IN ('pulse', 'actions') AND status IN ('ok', 'empty')",
+        [HISTORY_UNFINISHED]);
     },
   },
 ];
@@ -457,7 +458,7 @@ export async function clearAnalytics(db: Database): Promise<void> {
     "workflow_runs",
     "pull_requests",
     "issues",
-    "pulse_history",
+    "history_state",
     "sync_state",
   ];
   await withWriteLock(async () => {

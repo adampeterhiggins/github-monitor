@@ -631,26 +631,31 @@ Sync** offers:
 - **Full re-sync** — explicitly ignores every checkpoint and re-fetches everything.
   This is mainly for recovery and for changed token permissions.
 
-**Pull requests and issues are read back to the first one.** A repository's first
-sync walks its whole history, newest first, with no limit on age or number, and
-stores each page as it arrives along with its place. `pulse_history` records when
-the walk reaches the end; until then the repository counts as unfinished, however
-the sync ended. One that was cancelled or failed continues from the page it had
-reached, after fetching whatever changed in the meantime. The checkpoint is the
-time reading began, so a change made during a long walk arrives with the next
-sync. At 100 records a request, a repository with 5,000 pull requests takes 50 of
-GitHub's 5,000 hourly GraphQL points, and a sync that runs out waits for the reset.
+**Pull requests, issues and Actions runs are read all the way back.** A repository's
+first sync walks each list newest first, with no limit on age or number, and stores
+every page as it arrives along with its place. `history_state` records when the walk
+reaches the end; until then the repository counts as unfinished, however the sync
+ended. One that was cancelled or failed continues from the place it had reached,
+after fetching whatever changed in the meantime. The checkpoint is the time reading
+began, so a change made during a long walk arrives with the next sync.
 
-Versions before this stopped at a year or 2,000 records and still called the
-repository finished. Nothing they stored says where that happened, so after
-upgrading every repository is listed under **Incomplete data** until its history
-has been read once. The next **Sync changes** does that for the selected
-repositories, finished archived ones included. **Backfill pull requests & issues**,
-offered on Pulse, People, Scorecard and in Settings & sync, does only that.
+GitHub allows 5,000 requests an hour, counted separately for pull requests and issues
+(GraphQL) and Actions (REST), and each returns at most 100 records. A sync that runs
+out waits for the reset. A repository with hundreds of thousands of runs takes
+thousands of requests the first time and again on a full re-sync, but can be
+cancelled and continued.
 
-Actions runs are still limited: a sync reads at most the newest 300 runs of a
-repository, and a first sync none older than a year. A repository with more than
-300 runs between two syncs is missing the ones in between.
+GitHub deletes old workflow runs, so Actions history starts with the oldest it still
+has. Runs already stored are kept after GitHub drops them. A run that was still going
+is fetched again by the next sync, but one that finished and was re-run later is not:
+its list cannot be read by update time.
+
+Older versions stopped at a year, or at 2,000 pull requests or 300 runs, and still
+called the repository finished. Nothing they stored says where that happened, so after
+upgrading every repository is listed under **Incomplete data** until its history has
+been read once. The next **Sync changes** does that for the selected repositories,
+finished archived ones included. The backfill button, offered in Settings & sync and
+on the pages that show this data, does only that.
 
 Traffic is the intentional exception: GitHub only retains its rolling 14-day
 window, so it is sampled every time (except for finished archived repositories). Once a
@@ -667,7 +672,7 @@ What counts as finished:
 | `ok` | skip | got the data |
 | `empty` | skip | a repository with no commits still has none |
 | `forbidden` | skip | no access will not change without a new token |
-| `pending` | **retry** | GitHub was still computing, or a pull request or ownership history was cut short |
+| `pending` | **retry** | GitHub was still computing, or a history was cut short |
 | `error` | **retry** | transient failures are the common case |
 | *(no record)* | **attempt** | new repository, or a run that stopped early |
 

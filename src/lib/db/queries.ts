@@ -747,30 +747,42 @@ export async function completeCommitLogRepoIds(
   return rows.map((row) => Number(row.repo_id));
 }
 
-/** Repositories with every pull request and issue stored, back to the first. */
-export async function completePulseRepoIds(db: Database, repoIds: readonly number[]): Promise<number[]> {
+/** The lists in `history_state` that each of these syncs reads. */
+const HISTORY_KINDS = { pulse: ["pull_requests", "issues"], actions: ["workflow_runs"] } as const;
+
+/** Repositories with all of it stored, back to the oldest GitHub has. */
+export async function completeHistoryRepoIds(
+  db: Database,
+  endpoint: keyof typeof HISTORY_KINDS,
+  repoIds: readonly number[],
+): Promise<number[]> {
   if (repoIds.length === 0) return [];
+  const kinds = HISTORY_KINDS[endpoint];
   const p = new Params();
   const rows = await db.select<Array<{ repo_id: number }>>(
-    `SELECT repo_id FROM pulse_history WHERE complete = 1 AND repo_id IN ${p.in(repoIds)}
-     GROUP BY repo_id HAVING COUNT(*) = 2`,
+    `SELECT repo_id FROM history_state WHERE complete = 1 AND kind IN ${p.in(kinds)} AND repo_id IN ${p.in(repoIds)}
+     GROUP BY repo_id HAVING COUNT(*) = ${kinds.length}`,
     p.values,
   );
   return rows.map((row) => Number(row.repo_id));
 }
 
 /**
- * Repositories whose pull requests and issues were synced but do not go back to
- * the first one. One never synced at all is new work, not a gap, so it is left out.
+ * Repositories that were synced but whose stored history does not go all the way
+ * back. One never synced at all is new work, not a gap, so it is left out.
  */
-export async function pulseBackfillRepoIds(db: Database, repoIds: readonly number[]): Promise<number[]> {
+export async function historyBackfillRepoIds(
+  db: Database,
+  endpoint: keyof typeof HISTORY_KINDS,
+  repoIds: readonly number[],
+): Promise<number[]> {
   if (repoIds.length === 0) return [];
   const p = new Params();
   const rows = await db.select<Array<{ repo_id: number }>>(
-    `SELECT repo_id FROM sync_state WHERE endpoint = 'pulse' AND repo_id IN ${p.in(repoIds)}`,
+    `SELECT repo_id FROM sync_state WHERE endpoint = ${p.add(endpoint)} AND repo_id IN ${p.in(repoIds)}`,
     p.values,
   );
-  const complete = new Set(await completePulseRepoIds(db, repoIds));
+  const complete = new Set(await completeHistoryRepoIds(db, endpoint, repoIds));
   return rows.map((row) => Number(row.repo_id)).filter((id) => !complete.has(id));
 }
 

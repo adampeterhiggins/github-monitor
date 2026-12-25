@@ -432,25 +432,32 @@ export function listWorkflows(
 }
 
 /**
- * Workflow runs created on/after `since`. The runs endpoint paginates by 100 and
- * an active org can produce thousands per week, so callers cap the page count.
+ * One page of up to 100 workflow runs, newest first. `created` is GitHub's date
+ * filter, such as `>=2026-01-01`, or null for every run. A list that cannot be
+ * read throws, so it is never taken for a repository without runs.
  */
-export async function listWorkflowRuns(
+export async function workflowRunsPage(
   client: GitHubClient,
   repo: RepoRef,
-  since: string,
-  opts: { signal?: AbortSignal; maxPages?: number } = {},
-): Promise<GhWorkflowRun[]> {
-  const maxPages = opts.maxPages ?? 5;
-  const out: GhWorkflowRun[] = [];
-  for (let page = 1; page <= maxPages; page++) {
-    const res = await client.request<{ total_count: number; workflow_runs: GhWorkflowRun[] }>(
-      `${base(repo)}/actions/runs?per_page=100&page=${page}&created=>=${since}`,
-      { signal: opts.signal, allowForbidden: true, allowNotFound: true },
-    );
-    const runs = res.data?.workflow_runs ?? [];
-    out.push(...runs);
-    if (runs.length < 100) break;
-  }
-  return out;
+  created: string | null,
+  page: number,
+  signal?: AbortSignal,
+): Promise<{ total: number; runs: GhWorkflowRun[] }> {
+  const filter = created ? `&created=${enc(created)}` : "";
+  const { data } = await client.request<{ total_count: number; workflow_runs: GhWorkflowRun[] }>(
+    `${base(repo)}/actions/runs?per_page=100&page=${page}${filter}`,
+    { signal },
+  );
+  if (!data?.workflow_runs) throw new GitHubError(`GitHub returned no Actions runs for ${repo.owner}/${repo.name}`, 0, "actions/runs");
+  return { total: data.total_count, runs: data.workflow_runs };
+}
+
+/** One workflow run, or null once it has been deleted. */
+export async function workflowRun(
+  client: GitHubClient,
+  repo: RepoRef,
+  id: number,
+  signal?: AbortSignal,
+): Promise<GhWorkflowRun | null> {
+  return (await client.request<GhWorkflowRun>(`${base(repo)}/actions/runs/${id}`, { signal, allowNotFound: true })).data;
 }

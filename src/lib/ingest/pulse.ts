@@ -1,23 +1,12 @@
 import type Database from "@tauri-apps/plugin-sql";
 import { GitHubError, type GitHubClient } from "../github/client";
-import { bulkInsert, withWriteLock } from "../db";
+import { syncHistory, type HistoryPage } from "./history";
 
 /**
  * Pulse has no dedicated REST endpoint, so it is derived from pull requests and
  * issues. GraphQL is used rather than REST search because it returns the review
  * and comment counts in the same round trip, and because GraphQL's `issues`
  * connection excludes pull requests (REST's `/issues` conflates the two).
- *
- * Each kind is read in one of two orders:
- *  - the history walk, newest created first. A creation date never changes, so
- *    the cursor still means the same place after an interruption, however long,
- *    and nothing can move past it while the walk is running;
- *  - updates, latest updated first, back to when the stored rows were last
- *    current. That is all a repository needs once its history is complete.
- *
- * `pulse_history` records which of the two a repository is on. Every page is
- * stored as it arrives, with the cursor after it, so a long history is never
- * held in memory and an interrupted walk continues where it stopped.
  */
 
 interface PulseRepo {
@@ -60,7 +49,6 @@ interface Connection<T> {
 
 /** One of the two connections, and how its nodes become rows. */
 interface PulseKind<T> {
-  /** Also the table name, and `kind` in pulse_history. */
   table: "pull_requests" | "issues";
   connection: "pullRequests" | "issues";
   label: string;
@@ -114,32 +102,13 @@ query($owner: String!, $name: String!, $cursor: String, $orderBy: IssueOrder!, $
  */
 const PAGE_SIZES = [100, 50, 20] as const;
 
-/** Covers clock skew and GitHub serving a page moments out of date. Rows are upserted, so repeats are harmless. */
-const OVERLAP_MS = 10 * 60_000;
-
-interface HistoryState {
-  complete: boolean;
-  /** Every stored row is at least as current as this. */
-  syncedAt: string;
-  /** Where an unfinished walk continues. */
-  cursor: string | null;
-}
-
-/** Everything one kind of one repository needs while it is read. */
-interface Reader<T> {
-  client: GitHubClient;
-  db: Database;
-  repo: PulseRepo;
-  kind: PulseKind<T>;
-  signal?: AbortSignal;
-  onPage?: (page: number) => void;
-}
+type OrderField = "CREATED_AT" | "UPDATED_AT";
 
 export interface SyncPulseOptions {
   client: GitHubClient;
   db: Database;
   repos: PulseRepo[];
-  /** Read every history from the start again, even one that is complete or part way through. */
+  /** Read complete histories again from the start. */
   restart?: boolean;
   signal?: AbortSignal;
   /** Called before each page of a history walk. */
@@ -175,12 +144,28 @@ export async function syncPulse(options: SyncPulseOptions): Promise<void> {
 /** Returns why the repository is unfinished, or null once both kinds are complete and current. */
 async function syncRepoPulse(options: SyncPulseOptions, repo: PulseRepo, startedAt: string): Promise<string | null> {
   const { client, db, restart = false, signal, onHistoryPage } = options;
-  const read = <T extends { updatedAt: string }>(kind: PulseKind<T>) =>
-    syncKind<T>(
-      { client, db, repo, kind, signal, onPage: (page) => onHistoryPage?.(repo.fullName, kind.label, page) },
+  const read = <T extends { updatedAt: string }>(kind: PulseKind<T>) => {
+    const page = (field: OrderField, cursor: string | null) => fetchPage(client, repo, kind, field, cursor, signal);
+    return syncHistory<T>(
+      db,
+      {
+        repoId: repo.id,
+        table: kind.table,
+        columns: kind.columns,
+        values: kind.values,
+        readHistory: (cursor) => page("CREATED_AT", cursor),
+        // Ordered by last update, so the first older record is the end of what changed.
+        readUpdates: async (sinceIso, cursor) => {
+          const { nodes, next } = await page("UPDATED_AT", cursor);
+          return { nodes, next: nodes.some((node) => node.updatedAt < sinceIso) ? null : next };
+        },
+        isPlaceRefused: isInvalidCursor,
+        onStep: (step) => onHistoryPage?.(repo.fullName, kind.label, step),
+      },
       startedAt,
       restart,
     );
+  };
   // These are independent cursor chains. Running both at once keeps the shared
   // client busy without raising its global request-concurrency limit, and one
   // failing does not cost the other its progress.
@@ -189,74 +174,15 @@ async function syncRepoPulse(options: SyncPulseOptions, repo: PulseRepo, started
   return failed ? ((failed.reason as Error)?.message ?? String(failed.reason)) : null;
 }
 
-async function syncKind<T extends { updatedAt: string }>(
-  reader: Reader<T>,
-  startedAt: string,
-  restart: boolean,
-): Promise<void> {
-  const state = await loadState(reader);
-
-  if (state && !restart) {
-    // Before the rest of an unfinished walk, not after: a page GitHub keeps
-    // failing to serve must not also stop new activity from arriving.
-    await readUpdates(reader, new Date(Date.parse(state.syncedAt) - OVERLAP_MS).toISOString());
-    await saveState(reader, { ...state, syncedAt: startedAt });
-    if (state.complete) return;
-    try {
-      return await walkHistory(reader, startedAt, state.cursor, true);
-    } catch (err) {
-      if (!isInvalidCursor(err)) throw err;
-      // GitHub no longer accepts the saved place, so start over.
-    }
-  }
-
-  // Re-reading a complete history leaves it complete, and its rows only as
-  // current as they were, until the new walk reaches the end.
-  await walkHistory(reader, startedAt, null, !state?.complete);
-}
-
-/** Read from `cursor` to the oldest record. Returning at all means the end was reached. */
-async function walkHistory<T>(
-  reader: Reader<T>,
-  startedAt: string,
-  cursor: string | null,
-  saveProgress: boolean,
-): Promise<void> {
-  for (let page = 1; ; page++) {
-    reader.onPage?.(page);
-    const { nodes, next } = await fetchPage(reader, "CREATED_AT", cursor);
-    await storePage(
-      reader,
-      nodes,
-      next == null
-        ? { complete: true, syncedAt: startedAt, cursor: null }
-        : saveProgress
-          ? { complete: false, syncedAt: startedAt, cursor: next }
-          : null,
-    );
-    if (next == null) return;
-    cursor = next;
-  }
-}
-
-/** Read everything updated since `sinceIso`, however many pages that is. */
-async function readUpdates<T extends { updatedAt: string }>(reader: Reader<T>, sinceIso: string): Promise<void> {
-  let cursor: string | null = null;
-  do {
-    const page: { nodes: T[]; next: string | null } = await fetchPage(reader, "UPDATED_AT", cursor);
-    await storePage(reader, page.nodes, null);
-    // Ordered by last update, so the first older record ends the walk.
-    if (page.nodes.some((node) => node.updatedAt < sinceIso)) return;
-    cursor = page.next;
-  } while (cursor != null);
-}
-
 /** One page, and the cursor after it: null only when GitHub says there is nothing further. */
 async function fetchPage<T>(
-  { client, repo, kind, signal }: Reader<T>,
-  field: "CREATED_AT" | "UPDATED_AT",
+  client: GitHubClient,
+  repo: PulseRepo,
+  kind: PulseKind<T>,
+  field: OrderField,
   cursor: string | null,
-): Promise<{ nodes: T[]; next: string | null }> {
+  signal?: AbortSignal,
+): Promise<HistoryPage<T>> {
   const ask = async (first: number) => {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const data = await client.graphql<{ repository: Record<string, Connection<T> | null> | null } | null>(
@@ -283,40 +209,6 @@ async function fetchPage<T>(
     throw new GitHubError(`GitHub stopped part way through the ${kind.label} of ${repo.fullName}`, 0, "graphql");
   }
   return { nodes: page.nodes.filter((node) => node != null), next: hasNextPage ? endCursor : null };
-}
-
-/** Store a page, then where the walk has got to: a crash between the two only repeats the page. */
-async function storePage<T>(reader: Reader<T>, nodes: T[], state: HistoryState | null): Promise<void> {
-  const { db, repo, kind } = reader;
-  // Serialised against the other concurrent repo writers; see ../db/index.ts.
-  await withWriteLock(async () => {
-    await bulkInsert(db, {
-      table: kind.table,
-      columns: ["repo_id", ...kind.columns],
-      conflictColumns: ["repo_id", "number"],
-      rows: nodes.map((node) => [repo.id, ...kind.values(node)]),
-    });
-    if (state) await writeState(reader, state);
-  });
-}
-
-async function loadState<T>({ db, repo, kind }: Reader<T>): Promise<HistoryState | null> {
-  const [row] = await db.select<Array<{ complete: number; synced_at: string; cursor: string | null }>>(
-    "SELECT complete, synced_at, cursor FROM pulse_history WHERE repo_id = $1 AND kind = $2",
-    [repo.id, kind.table],
-  );
-  return row ? { complete: Number(row.complete) === 1, syncedAt: row.synced_at, cursor: row.cursor } : null;
-}
-
-const saveState = <T>(reader: Reader<T>, state: HistoryState) => withWriteLock(() => writeState(reader, state));
-
-async function writeState<T>({ db, repo, kind }: Reader<T>, state: HistoryState): Promise<void> {
-  await db.execute(
-    `INSERT INTO pulse_history (repo_id, kind, complete, synced_at, cursor) VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT (repo_id, kind) DO UPDATE SET
-       complete = excluded.complete, synced_at = excluded.synced_at, cursor = excluded.cursor`,
-    [repo.id, kind.table, Number(state.complete), state.syncedAt, state.cursor],
-  );
 }
 
 /** GitHub reports a query that ran too long as a 502 or 504, or as an error in a 200. */

@@ -7,11 +7,12 @@ import {
   type RateLimitState,
 } from "../github/client";
 import * as api from "../github/endpoints";
-import { PULSE_HISTORY_UNFINISHED, recordSync, setMeta, type SyncStatus } from "../db";
+import { HISTORY_UNFINISHED, recordSync, setMeta, type SyncStatus } from "../db";
 import { currentOwnershipHistoryRepoIds } from "../db/lineOwnership";
-import { commitLogBackfillRepoIds, completeCommitLogRepoIds, completePulseRepoIds } from "../db/queries";
+import { commitLogBackfillRepoIds, completeCommitLogRepoIds, completeHistoryRepoIds } from "../db/queries";
 import * as write from "./writers";
 import { syncOwnershipRepo } from "./lineOwnership";
+import { syncActions } from "./actions";
 import { syncPulse } from "./pulse";
 import type {
   GhCodeFrequency,
@@ -89,10 +90,10 @@ export const ENDPOINT_LABELS: Record<EndpointId, string> = {
 };
 
 /** Data whose history can be backfilled on its own, without syncing anything else. */
-export type BackfillKind = Extract<EndpointId, "commits" | "pulse">;
+export type BackfillKind = Extract<EndpointId, "commits" | "pulse" | "actions">;
 
 /** Where `pending` means our own work was cut short, not that GitHub is still computing. */
-export const RESUMABLE_ENDPOINTS: ReadonlySet<string> = new Set<EndpointId>(["pulse", "line_ownership"]);
+export const RESUMABLE_ENDPOINTS: ReadonlySet<string> = new Set<EndpointId>(["pulse", "actions", "line_ownership"]);
 
 export interface SyncError {
   repo: string;
@@ -225,32 +226,20 @@ function changedSince(changedAt: string, checkpoint: string | null): boolean {
  *
  * The weekly stats are the whole default branch. A checkpointed refresh only
  * needs what landed since last time; the first sync, a full re-sync, and a
- * backfill walk everything, because cutting them at `historyDays` is what left
- * the daily chart a year short. Pull requests and issues work the same way, from
- * their own checkpoints in ./pulse.ts, so `historyDays` only bounds Actions.
+ * backfill walk everything, because cutting them at a year is what left the
+ * daily chart a year short. Pull requests, issues and Actions runs do the same,
+ * from their own checkpoints in ./history.ts.
  */
 export function commitHistorySince(options: {
   mode: SyncMode;
   checkpoint: string | null | undefined;
-  historyDays: number;
   backfill?: boolean;
-  now?: number;
 }): string | null {
-  if (options.backfill || options.mode === "full" || !options.checkpoint) return null;
-  return incrementalSince(options.checkpoint, options.historyDays, options.now ?? Date.now());
-}
-
-/** Build an inclusive checkpoint, falling back to the initial history window. */
-export function incrementalSince(
-  checkpoint: string | null | undefined,
-  historyDays: number,
-  now = Date.now(),
-): string {
-  const parsed = checkpoint ? Date.parse(checkpoint) : Number.NaN;
-  const fallback = now - historyDays * 86_400_000;
+  const checkpoint = Date.parse(options.checkpoint ?? "");
+  if (options.backfill || options.mode === "full" || !Number.isFinite(checkpoint)) return null;
   // Ten minutes is enough to cover pagination/write races without materially
   // increasing repeat traffic. Stable-id upserts make the overlap idempotent.
-  return new Date(Number.isFinite(parsed) ? parsed - 10 * 60_000 : fallback).toISOString();
+  return new Date(checkpoint - 10 * 60_000).toISOString();
 }
 
 export interface SyncOptions {
@@ -271,13 +260,12 @@ export interface SyncOptions {
   includeArchived?: boolean;
   /** Skip repos with no pushes since this ISO date. */
   activeSince?: string | null;
-  /** How far back a first sync reads Actions runs. Nothing else is limited by it. */
-  historyDays?: number;
   /** Defaults to an incremental refresh; `full` must be requested explicitly. */
   mode?: SyncMode;
   /**
    * Read the whole history of these, and nothing else: the default branch into
-   * the daily commit log, or every pull request and issue. Repositories that
+   * the daily commit log, every pull request and issue, or every Actions run
+   * GitHub still keeps. Repositories that
    * already have it are skipped, so running it again continues with whatever the
    * last attempt did not finish.
    */
@@ -433,7 +421,6 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
     orgs,
     includeArchived = false,
     activeSince = null,
-    historyDays = 365,
     signal,
   } = options;
   // A backfill reads history only. Full mode so the old checkpoint cannot skip a
@@ -441,7 +428,9 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
   const { backfill } = options;
   const endpoints: readonly EndpointId[] = backfill ?? options.endpoints ?? ALL_ENDPOINTS;
   const mode: SyncMode = backfill ? "full" : (options.mode ?? "incremental");
-  const backfillLabel = `Backfilling ${(backfill ?? []).map((kind) => (kind === "commits" ? "daily commit" : "pull request and issue")).join(", ")} history`;
+  const backfillLabel = `Backfilling history: ${(backfill ?? []).map((kind) => ENDPOINT_LABELS[kind].toLowerCase()).join(", ")}`;
+  // An explicit full sync reads complete histories again; a backfill only wants what is missing.
+  const restart = mode === "full" && !backfill;
 
   const errors: SyncError[] = [];
   let rateLimit: RateLimitState | null = null;
@@ -598,20 +587,6 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
     return shouldFetchIncrementally(endpoint, state, includeArchived ? { ...source, archived: false } : source);
   };
 
-  /**
-   * Per-endpoint high-water mark with a small overlap. The overlap closes the
-   * race between GitHub serving a page and us recording its completion; the
-   * affected writers upsert by stable GitHub ids, so duplicates are harmless.
-   */
-  const sinceFor = (repoId: number, endpoint: EndpointId, dateOnly = false) => {
-    const state = stateFor(repoId, endpoint);
-    const checkpoint = mode === "incremental"
-      ? state?.lastOkAt
-      : null;
-    const since = incrementalSince(checkpoint, historyDays);
-    return dateOnly ? since.slice(0, 10) : since;
-  };
-
   const statsWanted = STATS_ENDPOINTS.filter((e) => endpoints.includes(e));
 
   /* ── 2. Warm phase ─────────────────────────────────────────────────────
@@ -714,29 +689,32 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
     : new Set<number>();
   const upgradesCommitLog = (repo: RepoTarget) =>
     staleCommitLogs.has(repo.id) && stateFor(repo.id, "commits")?.status !== "forbidden";
+  // Pull requests, issues and Actions runs work the same way: any sync that reads
+  // them finishes a history that was cut short, archived repositories included.
+  const complete = async (endpoint: "pulse" | "actions") =>
+    new Set(endpoints.includes(endpoint) ? await completeHistoryRepoIds(db, endpoint, targets.map((repo) => repo.id)) : []);
+  const completeHistories = { pulse: await complete("pulse"), actions: await complete("actions") };
+  const needsHistory = (repo: RepoTarget, endpoint: EndpointId) =>
+    (endpoint === "pulse" || endpoint === "actions") && !completeHistories[endpoint].has(repo.id);
+
   const extraKeys: Array<{ repo: RepoTarget; endpoint: EndpointId }> = [];
   for (const repo of targets) {
     for (const endpoint of extras) {
       // A second backfill continues with the repositories the last one did not finish.
-      if (backfill && endpoint === "commits" && completeCommitLogs.has(repo.id)) {
+      if (backfill && (endpoint === "commits" ? completeCommitLogs.has(repo.id) : !needsHistory(repo, endpoint))) {
         skipped++;
         continue;
       }
       // An outdated log is read even when nothing was pushed since the last sync.
-      if (needsFetch(repo, endpoint) || (endpoint === "commits" && upgradesCommitLog(repo))) {
+      if (needsFetch(repo, endpoint) || needsHistory(repo, endpoint) || (endpoint === "commits" && upgradesCommitLog(repo))) {
         extraKeys.push({ repo, endpoint });
       } else skipped++;
     }
   }
 
-  // As with commits: any sync that reads pull requests finishes a history that
-  // was cut short, archived repositories included, and a backfill reads only those.
-  const completePulse = new Set(
-    endpoints.includes("pulse") ? await completePulseRepoIds(db, targets.map((repo) => repo.id)) : [],
-  );
   const pulseTargets = endpoints.includes("pulse")
     ? targets.filter((repo) => {
-        if (!completePulse.has(repo.id) || (!backfill && needsFetch(repo, "pulse"))) return true;
+        if (needsHistory(repo, "pulse") || (!backfill && needsFetch(repo, "pulse"))) return true;
         skipped++;
         return false;
       })
@@ -758,6 +736,12 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
         return false;
       })
     : [];
+
+  // An unfinished history says so before it starts, so that quitting part way
+  // leaves it on the list of incomplete data.
+  for (const { repo, endpoint } of [...extraKeys, ...pulseTargets.map((repo) => ({ repo, endpoint: "pulse" as const }))]) {
+    if (needsHistory(repo, endpoint)) await recordSync(db, repo.id, endpoint, "pending", { error: HISTORY_UNFINISHED });
+  }
 
   phase = "syncing";
   label = backfill ? backfillLabel : "Syncing statistics and repository data";
@@ -832,11 +816,7 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
     // is read, or while parked on a rate limit, belongs to the next sync.
     const at = new Date().toISOString();
     try {
-      const checkpoint = stateFor(repo.id, endpoint)?.lastOkAt;
       const wholeLog = endpoint === "commits" && (backfill != null || upgradesCommitLog(repo));
-      const sinceIso = endpoint === "commits"
-        ? commitHistorySince({ mode, checkpoint, historyDays, backfill: wholeLog })
-        : sinceFor(repo.id, endpoint, true);
       // The label is shared by every job in flight, so an upgrade inside an
       // ordinary sync says so on its own repository instead.
       const upgrading = wholeLog && !backfill;
@@ -845,18 +825,14 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
       if (backfill) label = backfillLabel;
       emit();
       await syncExtra(client, db, repo, endpoint, {
-        sinceIso,
-        // A commits fetch with no cutoff restates the branch. Anything dated from
-        // a checkpoint only replaces the commits it actually saw.
-        incremental: endpoint === "commits"
-          ? sinceIso != null
-          : mode === "incremental" && checkpoint != null,
-        onPage: endpoint === "commits"
-          ? (page) => {
-              current = `${shown} · page ${page}`;
-              emit();
-            }
-          : undefined,
+        commitsSince: commitHistorySince({ mode, checkpoint: stateFor(repo.id, "commits")?.lastOkAt, backfill: wholeLog }),
+        startedAt: at,
+        restart,
+        onPage: (page) => {
+          current = endpoint === "actions" ? `${shown} · Actions runs part ${page}` : `${shown} · page ${page}`;
+          if (backfill) label = backfillLabel;
+          emit();
+        },
       }, signal);
       await recordSync(db, repo.id, endpoint, "ok", { at });
     } catch (err) {
@@ -902,14 +878,6 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
   const pulseTask = (async () => {
     if (!pulseTargets.length || cancelled()) return;
 
-    // An unfinished history says so before it starts, so that quitting part way
-    // leaves it on the list of incomplete data.
-    for (const repo of pulseTargets) {
-      if (!completePulse.has(repo.id)) {
-        await recordSync(db, repo.id, "pulse", "pending", { error: PULSE_HISTORY_UNFINISHED });
-      }
-    }
-
     // Pulse is recorded per repository, which is also the granularity at which
     // it can be resumed after a cancellation or failure.
     const nameById = new Map(pulseTargets.map((repo) => [repo.id, repo.fullName]));
@@ -918,7 +886,7 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
       client,
       db,
       repos: pulseTargets,
-      restart: mode === "full" && !backfill,
+      restart,
       signal,
       onHistoryPage: (fullName, kind, page) => {
         current = `${fullName} · ${kind} page ${page}`;
@@ -1052,15 +1020,17 @@ async function syncExtra(
   db: Database,
   repo: RepoTarget,
   endpoint: EndpointId,
-  window: { sinceIso: string | null; incremental: boolean; onPage?: (page: number) => void },
+  options: { commitsSince: string | null; startedAt: string; restart: boolean; onPage: (page: number) => void },
   signal?: AbortSignal,
 ): Promise<void> {
   const ref = { owner: repo.owner, name: repo.name };
-  const { sinceIso } = window;
+  const { commitsSince, startedAt, restart, onPage } = options;
   switch (endpoint) {
     case "commits": {
-      const commits = await api.listCommitHistory(client, ref, sinceIso, signal, window.onPage);
-      await write.writeCommitHistory(db, repo.id, commits, !window.incremental);
+      const commits = await api.listCommitHistory(client, ref, commitsSince, signal, onPage);
+      // With no cutoff this restates the branch. Anything dated from a checkpoint
+      // only replaces the commits it actually saw.
+      await write.writeCommitHistory(db, repo.id, commits, commitsSince == null);
       return;
     }
     case "traffic": {
@@ -1097,8 +1067,7 @@ async function syncExtra(
       return;
     }
     case "actions": {
-      const runs = await api.listWorkflowRuns(client, ref, sinceIso ?? "", { signal, maxPages: 3 });
-      await write.writeWorkflowRuns(db, repo.id, runs);
+      await syncActions({ client, db, repo, startedAt, restart, signal, onHistoryStep: onPage });
       return;
     }
     default:
