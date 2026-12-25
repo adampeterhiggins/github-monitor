@@ -160,12 +160,26 @@ saved selection (`saved:<name>`); `me` is your own login and `all` clears a filt
 **Settings.** Agents can read and change everything in Settings & sync and every
 chart's options. `settings` and `set` cover the ones that are a value or a list, and
 the rest have their own commands: `selections`, `mappings`, `colours`, `themes`,
-`maintain` (unfinished syncs, updates, restart, clearing the cache) and `backup`. A
+`maintain` (unfinished syncs, updates, restart, clearing the cache), `backup` and
+`restore`. A
 change takes effect at once, as if made in the app. They are listed in
 `src/lib/agent/settings.ts`, and `npm run test:agent` fails when the app stores a
 preference that is missing from it.
 
-**What agents can't do:** see or change the GitHub token, restore a backup, or write to
+**Moving to a new Mac.** An agent can carry everything over but the GitHub token:
+
+```bash
+github-monitor backup ~/Desktop/today.ghmbackup             # on the old Mac
+brew install --cask adampeterhiggins/tap/github-monitor     # on the new one
+app="/Applications/GitHub Monitor.app/Contents/MacOS/github-monitor"
+"$app" restore ~/Desktop/today.ghmbackup                    # says what it holds; changes nothing
+"$app" restore ~/Desktop/today.ghmbackup --confirm          # restores it and restarts the app
+```
+
+The app's window then asks for a token. A token already on the Mac is kept, even when
+the backup carries one.
+
+**What agents can't do:** see or change the GitHub token, or write to
 the database with SQL (`query` opens it read-only, with a time limit). `sync` does spend
 GitHub API budget. The app listens on a Unix socket, `agent.sock` in its data directory, that
 only your own macOS user can open; there is no network port.

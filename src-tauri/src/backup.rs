@@ -3,7 +3,8 @@
 //! A backup is a SQLite snapshot of the live database (written by the page with
 //! `VACUUM INTO`) plus a `backup_meta` table of settings and preferences. The
 //! page never names a path: these commands own the two staging files in the
-//! app's config directory, and the system dialogs choose everything else.
+//! app's config directory, and the system dialogs, or an agent's `backup` or
+//! `restore`, choose everything else.
 //!
 //! A restore cannot replace the database while the SQL plugin holds it open, so
 //! it is staged next to it and swapped in by [`apply_pending_restore`] at the
@@ -129,12 +130,30 @@ pub fn save_staged_to(app: &tauri::AppHandle, file: &Path) -> Result<(), String>
     saved.map(|_| ())
 }
 
+/// A backup an agent named. What is inside is checked by the page.
+pub fn check_source(file: &Path) -> Result<(), String> {
+    if !file.is_absolute() {
+        return Err("Give the backup's full path, such as /Users/you/Desktop/today.ghmbackup".into());
+    }
+    if !file.is_file() {
+        return Err(format!("There is no file at {}", file.display()));
+    }
+    Ok(())
+}
+
+/// Copy a backup to the import staging file, for the page to open.
+pub fn stage_import(app: &tauri::AppHandle, file: &Path) -> Result<(), String> {
+    let staged = config_dir(app)?.join(IMPORT_STAGING);
+    remove_database(&staged)?;
+    std::fs::copy(file, &staged).map_err(|e| format!("Could not read {}: {e}", file.display()))?;
+    Ok(())
+}
+
 /// Ask for a backup and copy it to the import staging file, where the page can
 /// open it as `sqlite:backup-import.db`. Resolves to the chosen file's name, or
 /// `None` when the dialog is cancelled.
 #[tauri::command]
 pub async fn open_backup(app: tauri::AppHandle) -> Result<Option<String>, String> {
-    let staged = config_dir(&app)?.join(IMPORT_STAGING);
     tauri::async_runtime::spawn_blocking(move || {
         let Some(chosen) = app
             .dialog()
@@ -145,8 +164,7 @@ pub async fn open_backup(app: tauri::AppHandle) -> Result<Option<String>, String
             return Ok(None);
         };
         let path = chosen.into_path().map_err(|e| e.to_string())?;
-        remove_database(&staged)?;
-        std::fs::copy(&path, &staged).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+        stage_import(&app, &path)?;
         Ok(Some(
             path.file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -253,6 +271,17 @@ mod tests {
         assert!(apply_pending_restore(dir.path()).unwrap());
         assert_eq!(read(&dir.path().join(DB_FILE)), "backup");
         assert!(!dir.path().join(BEFORE_RESTORE).exists());
+    }
+
+    #[test]
+    fn an_agent_must_name_a_file_that_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.ghmbackup");
+        assert!(check_source(&file).unwrap_err().contains("no file"));
+        assert!(check_source(dir.path()).unwrap_err().contains("no file"));
+        assert!(check_source(Path::new("a.ghmbackup")).unwrap_err().contains("full path"));
+        write(&file, "backup");
+        check_source(&file).unwrap();
     }
 
     #[test]

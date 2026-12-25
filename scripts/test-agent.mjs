@@ -25,9 +25,11 @@ writeFileSync(stub, `
   export class LazyStore {
     get = async (k) => kept.get(k); set = async (k, v) => void kept.set(k, v); delete = async (k) => kept.delete(k); save = async () => {};
   }
-  export default { load: async () => ({}) };
+  export default { load: async (name) => globalThis.stagedDatabases?.[name] ?? {} };
   export const fetch = () => { throw new Error("no network"); };
-  export { fetch as invoke, fetch as relaunch, fetch as check, fetch as getVersion, fetch as Command };
+  export const invoke = async (command) => (globalThis.invoked ?? fetch()).push(command);
+  export const relaunch = async () => (globalThis.invoked ?? fetch()).push("relaunch");
+  export { fetch as check, fetch as getVersion, fetch as Command };
   export class Channel {}
   export class Resource {}
 `);
@@ -48,8 +50,9 @@ writeFileSync(entry, `
   export { PAGE_READERS } from ${src("agent/pages.ts")};
   export * from ${src("agent/select.ts")};
   export { SETTINGS, changeSetting, parseSetting, readSettings } from ${src("agent/settings.ts")};
-  export { chartColours, maintenance, savedSelections, themes } from ${src("agent/manage.ts")};
+  export { chartColours, maintenance, prepareRestore, savedSelections, themes } from ${src("agent/manage.ts")};
   export { useApp } from ${src("state/app.ts")};
+  export { getOrgs, getToken, setToken } from ${src("auth.ts")};
   export { useNav } from ${src("state/nav.ts")};
   export { loadEntityColors } from ${src("state/entityColors.ts")};
   export { checkArguments } from ${src("agent/validate.ts")};
@@ -361,6 +364,61 @@ const change = (name, value, how) => lib.changeSetting({ name, value, how });
   const back = await lib.chartColours({ action: "restore-palette" });
   assert.deepEqual([back.palette, back.chosen], [palette, []]);
   pass("chart colours");
+}
+{
+  // A backup file: a snapshot of the database, and what lives outside it.
+  const backup = (settings, schema = "1") => {
+    const file = new DatabaseSync(":memory:");
+    file.exec("CREATE TABLE meta (key TEXT, value TEXT); CREATE TABLE repos (owner TEXT); CREATE TABLE backup_meta (key TEXT, value TEXT)");
+    file.exec("INSERT INTO repos VALUES ('acme'), ('acme')");
+    file.prepare("INSERT INTO meta VALUES ('schema_version', ?)").run(schema);
+    const meta = { format: "1", created_at: "2026-01-02T03:04:05Z", app_version: "9.9.9", settings: JSON.stringify(settings), preferences: JSON.stringify({ "github-monitor.period": "1y" }) };
+    for (const [key, value] of Object.entries(meta)) file.prepare("INSERT INTO backup_meta VALUES (?, ?)").run(key, value);
+    globalThis.stagedDatabases = { "sqlite:backup-import.db": { select: async (sql) => file.prepare(sql).all().map((row) => ({ ...row })), close: async () => {} } };
+    globalThis.invoked = [];
+  };
+  const before = { state: lib.useApp.getState(), stored: new Map(stored) };
+  const restore = (confirm) => lib.prepareRestore({ file: "old-mac.ghmbackup", confirm });
+  const restarted = () => new Promise((done) => setTimeout(done, 900));
+
+  // A new Mac: no token, no organisations.
+  lib.useApp.setState({ token: null, orgs: [], repos: [] });
+  await lib.setToken("");
+  backup({ orgs: ["acme"], pausedOrgs: [], login: "me", token: "ghp_secret" });
+  stored.set("github-monitor.stale", "x");
+  const look = await restore();
+  assert.deepEqual([look.restored, look.backup.repositories, look.backup.organisations], [false, 2, ["acme"]]);
+  assert.ok(!JSON.stringify(look).includes("ghp_secret"));
+  assert.deepEqual([invoked, stored.get("github-monitor.stale")], [[], "x"], "looking changed something");
+  const done = await restore(true);
+  assert.ok(done.restored && !JSON.stringify(done).includes("ghp_secret"));
+  await restarted();
+  assert.deepEqual(invoked, ["stage_restore", "relaunch"]);
+  assert.deepEqual([await lib.getToken(), await lib.getOrgs()], ["ghp_secret", ["acme"]]);
+  assert.deepEqual([stored.get("github-monitor.period"), stored.has("github-monitor.stale")], ["1y", false]);
+
+  // A Mac in use keeps its own token.
+  lib.useApp.setState({ token: "mine" });
+  await lib.setToken("mine");
+  backup({ orgs: ["acme"], token: "ghp_secret" });
+  assert.match((await restore(true)).githubToken, /kept/);
+  await restarted();
+  assert.equal(await lib.getToken(), "mine");
+
+  lib.useApp.setState({ syncing: true });
+  await assert.rejects(restore(true), /while a sync is running/);
+  lib.useApp.setState({ syncing: false });
+  backup({}, "99999");
+  await assert.rejects(restore(true), /newer version/);
+  assert.deepEqual(invoked, ["discard_backup"]);
+  globalThis.stagedDatabases = { "sqlite:backup-import.db": { select: async () => { throw "error returned from database: (code: 26) file is not a database"; }, close: async () => {} } };
+  await assert.rejects(restore(true), /old-mac.ghmbackup is not a GitHub Monitor backup/);
+
+  delete globalThis.invoked;
+  lib.useApp.setState(before.state);
+  stored.clear();
+  for (const [key, value] of before.stored) stored.set(key, value);
+  pass("restoring a backup");
 }
 {
   const json = JSON.stringify({ name: "Night Test", type: "dark", colors: { "editor.background": "#101010", "editor.foreground": "#eeeeee", "button.background": "#3366ff" } });

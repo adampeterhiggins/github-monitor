@@ -154,6 +154,19 @@ fn handle(app: &AppHandle, Request { method, params }: Request) -> Result<Value,
             crate::backup::save_staged_to(app, &file)?;
             Ok(json!({ "file": file, "bytes": std::fs::metadata(&file).map_err(|e| e.to_string())?.len() }))
         }
+        "restore" => {
+            // Copied to a staging file, which the page checks, describes and, once confirmed, puts in place.
+            let file = PathBuf::from(params.get("file").and_then(Value::as_str).unwrap_or_default());
+            crate::backup::check_source(&file)?;
+            wait_until_ready(app)?;
+            crate::backup::stage_import(app, &file)?;
+            let mut params = params;
+            params["file"] = json!(file.file_name().unwrap_or_default().to_string_lossy());
+            let result = ask_page(app, "prepare_restore", params);
+            // Already moved on if it is being restored.
+            crate::backup::discard_backup(app.clone())?;
+            result
+        }
         _ => ask_page(app, &method, params),
     }
 }

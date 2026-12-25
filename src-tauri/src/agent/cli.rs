@@ -78,7 +78,7 @@ fn dispatch(identifier: &str, version: &str, args: &[String]) -> Result<(), Stri
             params.insert(key.into(), text.into());
         }
     }
-    if tool.name == "backup" {
+    if matches!(tool.name.as_str(), "backup" | "restore") {
         // The app has its own working directory.
         if let Some(file) = params.get("file").and_then(Value::as_str) {
             let file = std::path::absolute(file).map_err(|e| e.to_string())?;

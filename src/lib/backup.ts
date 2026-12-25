@@ -153,8 +153,11 @@ function asStrings(value: unknown): string[] {
  */
 export async function openBackup(): Promise<BackupSummary | null> {
   const fileName = await invoke<string | null>("open_backup");
-  if (fileName == null) return null;
+  return fileName == null ? null : readStagedBackup(fileName);
+}
 
+/** What the backup in the staging file holds. Throws, and discards it, for one that cannot be restored. */
+export async function readStagedBackup(fileName: string): Promise<BackupSummary> {
   let summary: BackupSummary;
   try {
     const staged = await Database.load(IMPORT_DB);
@@ -204,6 +207,10 @@ export async function openBackup(): Promise<BackupSummary | null> {
     }
   } catch (err) {
     await invoke("discard_backup").catch(() => undefined);
+    // What SQLite says of any other kind of file.
+    if (/file is not a database/i.test(String((err as Error)?.message ?? err))) {
+      throw new Error(`${fileName} is not a GitHub Monitor backup.`);
+    }
     throw err;
   }
   return summary;
@@ -219,6 +226,12 @@ export async function discardBackup(): Promise<void> {
  * database in. The token is replaced only when the backup carries one.
  */
 export async function restoreBackup(summary: BackupSummary): Promise<void> {
+  await applyBackup(summary);
+  await relaunch();
+}
+
+/** All of a restore but the relaunch, which has to follow. */
+export async function applyBackup(summary: BackupSummary): Promise<void> {
   const { settings } = summary;
   await invoke("stage_restore");
   await setOrgs(settings.orgs);
@@ -226,5 +239,4 @@ export async function restoreBackup(summary: BackupSummary): Promise<void> {
   if (settings.login) await setLogin(settings.login);
   if (settings.token) await setToken(settings.token);
   writePreferences(summary.preferences);
-  await relaunch();
 }

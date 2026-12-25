@@ -1,5 +1,5 @@
 import { relaunch } from "@tauri-apps/plugin-process";
-import { stageBackup } from "../backup";
+import { applyBackup, readStagedBackup, stageBackup } from "../backup";
 import { clearAnalytics } from "../db";
 import {
   allOwnershipReports, deleteManualMapping, listManualMappings, ownershipAccountIndex,
@@ -335,4 +335,28 @@ export async function prepareBackup() {
   notSyncing("back up");
   await stageBackup({ includeToken: false });
   return { staged: true };
+}
+
+/**
+ * The page's side of `restore`: the Rust side has copied the file to where the page can open it. Works before the
+ * app is set up, since a new machine is where a backup is most often wanted.
+ */
+export async function prepareRestore({ file, confirm }: { file: string; confirm?: boolean }) {
+  const app = useApp.getState();
+  notSyncing("restore a backup");
+  const backup = await readStagedBackup(file);
+  const { token, orgs } = backup.settings;
+  // Agents have no say over the token: one already here stays, whatever the backup carries.
+  const tokenAfter = app.token ? "The one on this Mac is kept" : token ? "Comes from the backup" : "None in the backup: the app's window will ask for one";
+  const about = {
+    backup: { file, made: backup.createdAt, appVersion: backup.appVersion, organisations: orgs, repositories: backup.repoCount },
+    replaces: { organisations: app.orgs, repositories: app.repos.length },
+    githubToken: tokenAfter,
+  };
+  if (!confirm) {
+    return { restored: false, ...about, next: "Nothing has changed. Restoring replaces all of the app's data, settings and preferences on this Mac. Pass confirm to go ahead." };
+  }
+  await applyBackup(app.token ? { ...backup, settings: { ...backup.settings, token: undefined } } : backup);
+  setTimeout(() => void relaunch(), LAST_WORD_MS);
+  return { restored: true, ...about, next: "The app is restarting to finish. The database it replaced is kept beside it as github-monitor.db.before-restore, until the next restore." };
 }

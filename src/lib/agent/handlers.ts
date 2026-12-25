@@ -13,7 +13,7 @@ import { NAV, SETTINGS_GROUPS, useNav, type ContentPageId } from "../state/nav";
 import { startSync, syncableRepoIds, useSyncFailure } from "../state/syncRun";
 import { PAGE_READERS } from "./pages";
 import { peopleContext, ready } from "./context";
-import { chartColours, contributorMappings, maintenance, prepareBackup, savedSelections, themes } from "./manage";
+import { chartColours, contributorMappings, maintenance, prepareBackup, prepareRestore, savedSelections, themes } from "./manage";
 import { resolveDates, resolvePeople, resolveRepos, withoutBots } from "./select";
 import { changeSetting, readSettings } from "./settings";
 
@@ -345,6 +345,7 @@ export const HANDLERS: Record<string, (params: any) => unknown> = {
   themes,
   maintenance,
   prepare_backup: prepareBackup,
+  prepare_restore: prepareRestore,
   sync,
 };
 
